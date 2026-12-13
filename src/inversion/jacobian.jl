@@ -578,6 +578,9 @@ function jacobian(problem::FitProblem, theta::AbstractVector{FT};
     nt = nbins(pspec.trace)
     nlambda = length(problem.experiment.lambda)
 
+    problem.experiment.integration === nothing || throw(ArgumentError(
+        "jacobian: an experiment with a time-bin integration has no Jacobian until Step 4.P.2"))
+
     expt = unflatten(problem.experiment, pspec, theta; channel=problem.channel)
 
     kernel_effects0 = _kernel_effects(expt)

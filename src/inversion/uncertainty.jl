@@ -434,6 +434,7 @@ function calibration_scan(problem::AbstractFitProblem, theta_star::AbstractVecto
         new_effects = Base.setindex(expt.effects, new_wc, wc_idx)
         new_expt = Experiment(; trace=expt.trace, probe=expt.probe, collection=expt.collection,
             lambda_m=expt.lambda, t_s=expt.t, effects=new_effects, prefactor=expt.prefactor,
+            integration=expt.integration,
             gain=expt.gain)
         new_ch = FitProblem(new_expt, ch.pspec, ch.data; regularizer=ch.regularizer,
             scheduler=ch.scheduler, channel=ch.channel, name=ch.name)

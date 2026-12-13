@@ -5,7 +5,7 @@ using Printf: @printf
 
 """
     Experiment{FT<:Real, T<:PlasmaTrace{FT}, PB<:ProbeBeam, CO<:Collection, L<:AbstractVector,
-               A<:AbstractVector, E<:Tuple, O<:Tuple}
+               A<:AbstractVector, E<:Tuple, O<:Tuple, B<:Union{Nothing,TimeBinIntegration}}
 
 A `PlasmaTrace`, a `ProbeBeam`, a `Collection`, the detector axes (`lambda` in m, `t` in s, both
 strictly increasing), and the instrument chain **already sorted into canonical order** —
@@ -16,7 +16,8 @@ the probe, the collection, the axes and the effects may carry a different (possi
 their own — `_streak_eltype` is where all of that is finally reconciled (spec D16).
 
 Built with `Experiment(; trace, probe, collection, lambda_nm | lambda_m = nothing,
-t_ns | t_s = nothing, effects = (), prefactor::Symbol = :first_order, gain::Symbol = :none)`.
+t_ns | t_s = nothing, effects = (), prefactor::Symbol = :first_order, gain::Symbol = :none,
+integration = nothing)`.
 The time axis is the trace's: if `t_ns`/`t_s` is omitted, `expt.t` is `trace.axis`; if given, it
 must agree with `trace.axis` to `rtol = 1e-12` (else an error naming the first bin that
 disagrees), and the *stored* axis is still `trace.axis` — two sources of truth for one axis is the
@@ -31,10 +32,13 @@ Turnbull's convective gain, which needs the probe's intensity and diameter. Ever
 package makes of this experiment's spectrum, in `measure`, the Jacobian and the resonance-width
 check, takes it ([OQ-57](../../dev/open_questions.md#oq-57), Phase 4.H spec D5, D6).
 
+`integration` is `nothing` (the default: the model at each bin's one time) or a `TimeBinIntegration`, the model averaged over
+each bin's window ([OQ-73](../../dev/open_questions.md#oq-73)); it is refused beside a `TemporalIRF`.
+
 Spec D15, D40, D44.
 """
 struct Experiment{FT<:Real,T<:PlasmaTrace{FT},PB<:ProbeBeam,CO<:Collection,L<:AbstractVector,
-    A<:AbstractVector,E<:Tuple,O<:Tuple}
+    A<:AbstractVector,E<:Tuple,O<:Tuple,B<:Union{Nothing,TimeBinIntegration}}
     trace::T
     probe::PB
     collection::CO
@@ -44,6 +48,7 @@ struct Experiment{FT<:Real,T<:PlasmaTrace{FT},PB<:ProbeBeam,CO<:Collection,L<:Ab
     operators::O
     prefactor::Symbol
     gain::Symbol
+    integration::B
 end
 
 """
@@ -176,7 +181,8 @@ function _resolve_lambda_axis(collection::Collection, kwargs)
 end
 
 function Experiment(; trace::PlasmaTrace, probe::ProbeBeam, collection::Collection, effects=(),
-    prefactor::Symbol=:first_order, gain::Symbol=:none, kwargs...)
+    prefactor::Symbol=:first_order, gain::Symbol=:none,
+    integration::Union{Nothing,TimeBinIntegration}=nothing, kwargs...)
     t_row = getfield(ACCEPTED_UNITS, :t)
     t_given = any(k -> haskey(kwargs, k), keys(t_row))
 
@@ -203,12 +209,14 @@ function Experiment(; trace::PlasmaTrace, probe::ProbeBeam, collection::Collecti
     _check_unique_chain_classes(sorted_effects)
     _check_per_bin_scale(sorted_effects, length(trace.axis))
 
+    _check_integration(integration, trace, sorted_effects)
+
     operators = map(e -> _prepare(e, lambda, t), sorted_effects)
 
     FT = eltype(trace)
     return Experiment{FT,typeof(trace),typeof(probe),typeof(collection),typeof(lambda),typeof(t),
-        typeof(sorted_effects),typeof(operators)}(
-        trace, probe, collection, lambda, t, sorted_effects, operators, prefactor, gain)
+        typeof(sorted_effects),typeof(operators),typeof(integration)}(
+        trace, probe, collection, lambda, t, sorted_effects, operators, prefactor, gain, integration)
 end
 
 """
@@ -240,6 +248,7 @@ function Base.show(io::IO, ::MIME"text/plain", expt::Experiment)
     show(io, expt.collection)
     println(io)
     expt.gain === :none || println(io, "  gain:       :", expt.gain)
+    expt.integration === nothing || println(io, "  integration: ", expt.integration)
     println(io, "  chain:")
     for e in expt.effects
         print(io, "    ")

@@ -104,6 +104,8 @@ const ACCEPTED_UNITS = (
     dispersion     = (dispersion_nm_px = 1e-9,   dispersion_m_px = 1.0),
     lambda_center  = (lambda_center_nm = 1e-9,   lambda_center_m = 1.0),
     offsets        = (offsets_deg = π / 180,     offsets_rad = 1.0),
+    starts         = (starts_ns = 1e-9,          starts_s = 1.0),
+    ends           = (ends_ns = 1e-9,            ends_s = 1.0),
 )
 
 """

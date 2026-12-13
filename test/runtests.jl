@@ -155,6 +155,9 @@ _wanted(name::AbstractString) = isempty(_TRUST_TESTS_TOKENS) ||
     if _wanted("instrument measure")
         @safetestset "instrument measure" begin include("instrument/test_measure.jl") end
     end
+    if _wanted("time-bin integration")
+        @safetestset "time-bin integration" begin include("instrument/test_time_bin_integration.jl") end
+    end
     if _wanted("data streak")
         @safetestset "data streak" begin include("data/test_streak.jl") end
     end

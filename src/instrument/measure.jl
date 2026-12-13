@@ -195,11 +195,37 @@ function _accumulate!(col, p, probe, collection, lambda, effects::Tuple{PixelInt
     return col
 end
 
+# Phase 4.P: one window's column, the mean of its nodes' spectra; a held window is one evaluation.
+function _window_kernel!(P::AbstractMatrix, expt::Experiment, b::TimeBinIntegration, k::Integer, cache::BinCache, node)
+    col = cache.column
+    fill!(col, zero(eltype(col)))
+    Nm = b.held[k] ? 1 : b.substeps
+    for m in 1:Nm
+        _node_values!(node.values, expt.trace.values, b, m, k)
+        _accumulate!(col, plasma(node, 1), expt.probe, expt.collection, expt.lambda, _kernel_effects(expt),
+            one(eltype(col)), _prefactor_flag(expt.prefactor), expt.gain)
+    end
+    @inbounds for l in eachindex(col)
+        P[l, k] = Nm == 1 ? col[l] : col[l] / Nm
+    end
+    return P
+end
+
+function _integrated_streak!(P::AbstractMatrix, expt::Experiment, b::TimeBinIntegration, scheduler::Symbol)
+    FT = eltype(P)
+    cache_factory = () -> (_make_cache(FT, length(expt.lambda)), _node_trace(expt.trace))
+    foreach_bin!(nbins(expt.trace), cache_factory; scheduler=scheduler) do k, cache
+        _window_kernel!(P, expt, b, k, cache[1], cache[2])
+    end
+    return P
+end
+
 """
     ideal_streak!(P::AbstractMatrix, expt::Experiment; scheduler::Symbol = :auto) -> P
 
 Fills `P` (`N_λ x N_t`, wavelength first so a column is a contiguous view, Pitfall 15) with the
-ideal (pre-instrument) streak, one column per bin via `foreach_bin!`.
+ideal (pre-instrument) streak, one column per bin via `foreach_bin!`. With `expt.integration` set, column `k` is the mean
+of the ideal spectra at window `k`'s sub-nodes (Phase 4.P).
 
 Spec D16.
 """
@@ -208,6 +234,7 @@ function ideal_streak!(P::AbstractMatrix, expt::Experiment; scheduler::Symbol=:a
     size(P) == (nl, nt_) || throw(ArgumentError(
         "ideal_streak!: P is $(size(P)) but the experiment's axes are $nl x $nt_"))
     FT = eltype(P)
+    expt.integration === nothing || return _integrated_streak!(P, expt, expt.integration, scheduler)
     cache_factory = () -> _make_cache(FT, nl)
     foreach_bin!(nbins(expt.trace), cache_factory; scheduler=scheduler) do j, cache
         _bin_kernel!(P, expt, j, cache)
