@@ -194,7 +194,4 @@ end
     w = Experiment(; trace=pspec.trace, probe=e.probe, collection=e.collection, lambda_m=e.lambda, effects=e.effects, integration=b)
     @test unflatten(w, pspec, flatten(pspec)).integration === b
     @test unflatten(w, pspec, ForwardDiff.Dual.(flatten(pspec), 1.0)).integration === b
-    # no silent derivative of another model before Step 4.P.2
-    data = StreakData(lambda_m=w.lambda, t_s=w.t, image=measure(w), sigma=ones(size(measure(w))))
-    @test_throws "no Jacobian until Step 4.P.2" jacobian(FitProblem(w, pspec, data), flatten(pspec))
 end

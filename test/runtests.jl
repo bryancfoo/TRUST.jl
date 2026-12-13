@@ -107,6 +107,9 @@ _wanted(name::AbstractString) = isempty(_TRUST_TESTS_TOKENS) ||
     if _wanted("gauss-newton diagonal")
         @safetestset "gauss-newton diagonal" begin include("inversion/test_jacobian_diagonal.jl") end
     end
+    if _wanted("integrated jacobian")
+        @safetestset "integrated jacobian" begin include("inversion/test_jacobian_integrated.jl") end
+    end
     if _wanted("weight scan")
         @safetestset "weight scan" begin include("inversion/test_weight_scan.jl") end
     end

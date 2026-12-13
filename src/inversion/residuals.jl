@@ -249,6 +249,14 @@ function JointFitProblem(channels::Tuple{Vararg{FitProblem}};
             "joint problem's one regularizer is applied once for every channel, never per channel"))
     end
 
+    # Phase 4.P: one fitted axis, one set of windows; a channel that averages beside one that does not is a mistake
+    b = channels[1].experiment.integration
+    for (c, ch) in enumerate(channels)
+        _same_integration(ch.experiment.integration, b) || throw(ArgumentError(
+            "JointFitProblem: every channel must carry the same time-bin integration; channel $c (\"$(ch.name)\")'s " *
+            "differs from channel 1's"))
+    end
+
     names = [ch.name for ch in channels]
     length(names) == length(unique(names)) || throw(ArgumentError(
         "JointFitProblem: channel names must be distinct; got $names"))

@@ -81,6 +81,11 @@ function Base.show(io::IO, b::TimeBinIntegration)
     print(io, "TimeBinIntegration(:", b.method, ", substeps=", b.substeps, ", ", length(b.t), " windows)")
 end
 
+# The windows and the sub-nodes alone: everything else in the type follows from them and the axis.
+_same_integration(a, b) = a === b
+_same_integration(a::TimeBinIntegration, b::TimeBinIntegration) =
+    a === b || (a.method === b.method && a.substeps == b.substeps && a.t == b.t && a.starts == b.starts && a.ends == b.ends)
+
 _check_integration(::Nothing, trace, effects) = nothing
 function _check_integration(b::TimeBinIntegration, trace, effects::Tuple)
     length(b.t) == length(trace.axis) || throw(ArgumentError(

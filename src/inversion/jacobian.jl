@@ -71,6 +71,11 @@ when `problem.regularizer === nothing`. Not part of D17's original sketch (writt
 regularizer existed); added here the same way `kernel_global_idx`/`chain_global_idx` were,
 flagged in the chunk 7 report.
 
+`previous_blocks[k]` and `next_blocks[k]` (Phase 4.P) are `dP[:, k]/d(bin k-1's entries)` and `dP[:, k]/d(bin k+1's entries)`
+under a `TimeBinIntegration`, whose window `k` interpolates between its neighbours' values; `N_lambda x 0` where that bin does
+not reach the window (the ends, a gap). **Both are empty vectors without an integration**, and the thirteen-argument
+constructor is that form. `blocks[k]` is then window `k`'s derivative with respect to its own bin's entries.
+
 Spec D17, D25.
 """
 struct FitJacobian{FT<:Real}
@@ -87,7 +92,15 @@ struct FitJacobian{FT<:Real}
     reg_rows::Vector{Int}
     reg_cols::Vector{Int}
     reg_coeffs::Vector{FT}
+    previous_blocks::Vector{Matrix{FT}}
+    next_blocks::Vector{Matrix{FT}}
 end
+
+# The form without a TimeBinIntegration: no neighbour blocks (Phase 4.P).
+FitJacobian{FT}(blocks, kernel_globals, chain_globals, kernel_global_idx, chain_global_idx, chain_blocks,
+    chain_block_idx, response, Klambda, Kt, reg_rows, reg_cols, reg_coeffs) where {FT<:Real} =
+    FitJacobian{FT}(blocks, kernel_globals, chain_globals, kernel_global_idx, chain_global_idx, chain_blocks,
+        chain_block_idx, response, Klambda, Kt, reg_rows, reg_cols, reg_coeffs, Matrix{FT}[], Matrix{FT}[])
 
 # ------------------------------------------------------------------------------------------
 # D18: the per-bin dual pass -- seeding, chunking, splitting
@@ -181,6 +194,42 @@ function _rebuild_kernel_tuple(effects::Tuple, bindings::Tuple, vals)
         _rebuild_kernel_tuple(Base.tail(effects), Base.tail(bindings), vals)...)
 end
 
+# Bin j's slot values as duals, seeded on the bin's own entries (positions 1:p_j) and the kernel globals
+# (p_j .+ 1:G) for the sweep starting at lo, with the dependents evaluated. Shared by _jacobian_bin! and, under
+# a TimeBinIntegration, _row_jacobian (Phase 4.P).
+function _seed_bin_values!(vals::Vector{T}, j::Int, lo::Int, pspec::ParameterSpec, nvar::Int,
+    kernel_global_of_var::Vector{Int}, theta::AbstractVector) where {T<:ForwardDiff.Dual}
+    bj = pspec.bin_entries[j]
+    bs = pspec.bin_slots[j]
+    p_j = length(bj)
+    @inbounds for i in 1:nvar
+        v = pspec.variables[i]
+        if !v.vary
+            vals[i] = convert(T, _frozen_value(v, j, pspec.intervals))
+        elseif !v.time_varying
+            gk = kernel_global_of_var[i]
+            if gk == 0
+                vals[i] = _from_unconstrained(convert(T, theta[pspec.offsets[i]]), v.lower, v.upper)
+            else
+                y = _seed_dual(T, theta[pspec.offsets[i]], p_j + gk, lo)
+                vals[i] = _from_unconstrained(y, v.lower, v.upper)
+            end
+        else
+            vals[i] = T(NaN)
+        end
+    end
+    @inbounds for k in 1:p_j
+        idx = bj[k]
+        slot = bs[k]
+        v = pspec.variables[slot]
+        y = _seed_dual(T, theta[idx], k, lo)
+        vals[slot] = _from_unconstrained(y, v.lower, v.upper)
+    end
+    tj = convert(T, pspec.axis_boundary[j])
+    _eval_dependents!(vals, pspec.dependents, tj, nvar + 1)
+    return vals
+end
+
 """
     _jacobian_bin!(block, kernel_globals, j, work_trace, vals, col_cache, pspec, nvar, G,
                    kernel_global_idx, kernel_global_of_var, kernel_effects0, kernel_bindings,
@@ -217,31 +266,7 @@ function _jacobian_bin!(block::AbstractMatrix{FT}, kernel_globals::AbstractArray
 
     for s in 0:(nsweeps-1)
         lo = s * C
-        @inbounds for i in 1:nvar
-            v = pspec.variables[i]
-            if !v.vary
-                vals[i] = convert(T, _frozen_value(v, j, pspec.intervals))
-            elseif !v.time_varying
-                gk = kernel_global_of_var[i]
-                if gk == 0
-                    vals[i] = _from_unconstrained(convert(T, theta[pspec.offsets[i]]), v.lower, v.upper)
-                else
-                    y = _seed_dual(T, theta[pspec.offsets[i]], p_j + gk, lo)
-                    vals[i] = _from_unconstrained(y, v.lower, v.upper)
-                end
-            else
-                vals[i] = T(NaN)
-            end
-        end
-        @inbounds for k in 1:p_j
-            idx = bj[k]
-            slot = bs[k]
-            v = pspec.variables[slot]
-            y = _seed_dual(T, theta[idx], k, lo)
-            vals[slot] = _from_unconstrained(y, v.lower, v.upper)
-        end
-        tj = convert(T, pspec.axis_boundary[j])
-        _eval_dependents!(vals, pspec.dependents, tj, nvar + 1)
+        _seed_bin_values!(vals, j, lo, pspec, nvar, kernel_global_of_var, theta)
         for b in pspec.bindings
             b.kind === :leaf || continue
             _slot_defined_at(b.slot, j, pspec.variables, nvar, pspec.intervals) || continue
@@ -272,6 +297,155 @@ function _jacobian_bin!(block::AbstractMatrix{FT}, kernel_globals::AbstractArray
                 kernel_globals[l, j, gk] = ForwardDiff.partials(col[l])[kk]
             end
         end
+    end
+    return nothing
+end
+
+# ------------------------------------------------------------------------------------------
+# Phase 4.P: the blocks under a TimeBinIntegration, by composition
+# ------------------------------------------------------------------------------------------
+
+# R_j = d(bound rows, bound in-kernel slots)/d(bin j's entries, kernel globals), through the transform and the
+# dependents, no spectrum; and the slots' values, which no bin changes.
+function _row_jacobian(j::Int, leaves::Vector{Binding}, slots::Vector{Int}, vals::Vector{DFT}, pspec::ParameterSpec,
+    nvar::Int, G::Int, kernel_global_of_var::Vector{Int}, theta::AbstractVector{FT}) where {FT,DFT<:ForwardDiff.Dual}
+    C = ForwardDiff.npartials(DFT)
+    n_j = length(pspec.bin_entries[j]) + G
+    Nr = length(leaves)
+    R = zeros(FT, Nr + length(slots), n_j)
+    slot_values = zeros(FT, length(slots))
+    for s in 0:(max(1, cld(n_j, C))-1)
+        lo = s * C
+        _seed_bin_values!(vals, j, lo, pspec, nvar, kernel_global_of_var, theta)
+        for c in (lo+1):min(lo + C, n_j)
+            for (i, b) in enumerate(leaves)
+                _slot_defined_at(b.slot, j, pspec.variables, nvar, pspec.intervals) || continue
+                R[i, c] = ForwardDiff.partials(vals[b.slot])[c-lo] * b.factor
+            end
+            for (i, slot) in enumerate(slots)
+                R[Nr+i, c] = ForwardDiff.partials(vals[slot])[c-lo]
+            end
+        end
+        for (i, slot) in enumerate(slots)
+            slot_values[i] = ForwardDiff.value(vals[slot])
+        end
+    end
+    return R, slot_values
+end
+
+# Window k's A = (1/N) sum_m w_m dS_m/d(rows, slots), one N_lambda x Ns matrix per neighbour (previous, own, next);
+# the slots' share, whose weight is 1 at every node, is in the own one.
+function _window_jacobian!(A::Array{FT,3}, k::Int, node, vals::Vector{DFT}, col_cache, values::AbstractMatrix{FT},
+    b::TimeBinIntegration, leaves::Vector{Binding}, slots::Vector{Int}, slot_values::Vector{FT}, kernel_effects0::Tuple,
+    kernel_bindings::Tuple, probe, collection, lambda, prefactor_flag::Bool, gain::Symbol) where {FT,DFT<:ForwardDiff.Dual}
+    C = ForwardDiff.npartials(DFT)
+    Nr = length(leaves)
+    Ns = Nr + length(slots)
+    fill!(A, zero(FT))
+    Nm = b.held[k] ? 1 : b.substeps
+    col = col_cache.column
+    for s in 0:(cld(Ns, C)-1)
+        lo = s * C
+        @inbounds for (i, slot) in enumerate(slots)
+            vals[slot] = _seed_dual(DFT, slot_values[i], Nr + i, lo)
+        end
+        effects = _rebuild_kernel_tuple(kernel_effects0, kernel_bindings, vals)
+        for m in 1:Nm
+            _node_values!(node.values, values, b, m, k)
+            @inbounds for (i, lb) in enumerate(leaves)
+                node.values[lb.row, 1] = _seed_dual(DFT, ForwardDiff.value(node.values[lb.row, 1]), i, lo)
+            end
+            fill!(col, zero(DFT))
+            _accumulate!(col, plasma(node, 1), probe, collection, lambda, effects, one(DFT), prefactor_flag, gain)
+            side = b.left[m, k] - k + 2
+            f = b.fraction[m, k]
+            @inbounds for i in (lo+1):min(lo + C, Ns)
+                if i > Nr
+                    for l in eachindex(col)
+                        A[l, i, 2] += ForwardDiff.partials(col[l])[i-lo]
+                    end
+                else
+                    for l in eachindex(col)
+                        A[l, i, side] += (1 - f) * ForwardDiff.partials(col[l])[i-lo]
+                    end
+                    f == 0.0 && continue
+                    for l in eachindex(col)
+                        A[l, i, side+1] += f * ForwardDiff.partials(col[l])[i-lo]
+                    end
+                end
+            end
+        end
+    end
+    Nm == 1 || (A ./= Nm)
+    return A
+end
+
+# dest[:, c] += sum_i A[:, i, side] * R[i, c0 + c], a plain loop: no BLAS inside a task.
+function _add_product!(dest::AbstractMatrix, A::Array{FT,3}, side::Int, R::Matrix{FT}, rows, c0::Int) where {FT}
+    @inbounds for c in axes(dest, 2), i in rows
+        x = R[i, c0+c]
+        iszero(x) && continue
+        for l in axes(dest, 1)
+            dest[l, c] += A[l, i, side] * x
+        end
+    end
+    return dest
+end
+
+function _integrated_blocks!(blocks, kernel_globals::Array{FT,3}, expt::Experiment, b::TimeBinIntegration,
+    pspec::ParameterSpec, theta::AbstractVector{FT}, kernel_effects0::Tuple, kernel_bindings::Tuple,
+    kernel_global_of_var::Vector{Int}, G::Int, ::Type{RFT}, chunk::Int, scheduler::Symbol) where {FT<:Real,RFT}
+    Nt = nbins(expt.trace)
+    Nl = length(expt.lambda)
+    nvar = length(pspec.variables)
+    leaves = Binding[lb for lb in pspec.bindings if lb.kind === :leaf]
+    unique!(lb -> lb.row, leaves)
+    slots = unique!(Int[eb.slot for ebs in kernel_bindings for eb in ebs])
+    Nr = length(leaves)
+    Ns = Nr + length(slots)
+
+    rvals = Vector{RFT}(undef, pspec.nslots)
+    R = Vector{Matrix{FT}}(undef, Nt)
+    slot_values = zeros(FT, length(slots))
+    for j in 1:Nt
+        R[j], slot_values = _row_jacobian(j, leaves, slots, rvals, pspec, nvar, G, kernel_global_of_var, theta)
+    end
+
+    width(k, j) = any(m -> b.left[m, k] == j || (b.left[m, k] + 1 == j && b.fraction[m, k] != 0.0), 1:b.substeps) ?
+                  length(pspec.bin_entries[j]) : 0
+    previous_blocks = [zeros(FT, Nl, k == 1 ? 0 : width(k, k - 1)) for k in 1:Nt]
+    next_blocks = [zeros(FT, Nl, k == Nt ? 0 : width(k, k + 1)) for k in 1:Nt]
+    foreach(B -> fill!(B, zero(FT)), blocks)
+    fill!(kernel_globals, zero(FT))
+    Ns == 0 && return previous_blocks, next_blocks
+
+    DFT = ForwardDiff.Dual{_JacobianTag,FT,min(Ns, chunk)}
+    _run_windows!(blocks, previous_blocks, next_blocks, kernel_globals, expt, b, pspec, kernel_effects0,
+        kernel_bindings, leaves, slots, slot_values, R, DFT, scheduler)
+    return previous_blocks, next_blocks
+end
+
+function _run_windows!(blocks, previous_blocks, next_blocks, kernel_globals::Array{FT,3}, expt, b, pspec,
+    kernel_effects0, kernel_bindings, leaves, slots, slot_values, R, ::Type{DFT}, scheduler) where {FT,DFT}
+    Nl, Nt, G = size(kernel_globals)
+    Nr = length(leaves)
+    Ns = Nr + length(slots)
+    flag = _prefactor_flag(expt.prefactor)
+    cache_factory = () -> (_node_trace(_widen_trace(pspec.trace, DFT)), Vector{DFT}(undef, pspec.nslots),
+        _make_cache(DFT, Nl), Array{FT,3}(undef, Nl, Ns, 3))
+    foreach_bin!(Nt, cache_factory; scheduler=scheduler) do k, cache
+        node, vals, col_cache, A = cache
+        _window_jacobian!(A, k, node, vals, col_cache, expt.trace.values, b, leaves, slots, slot_values,
+            kernel_effects0, kernel_bindings, expt.probe, expt.collection, expt.lambda, flag, expt.gain)
+        _add_product!(blocks[k], A, 2, R[k], 1:Nr, 0)
+        size(previous_blocks[k], 2) == 0 || _add_product!(previous_blocks[k], A, 1, R[k-1], 1:Nr, 0)
+        size(next_blocks[k], 2) == 0 || _add_product!(next_blocks[k], A, 3, R[k+1], 1:Nr, 0)
+        Kg = view(kernel_globals, :, k, :)
+        for (side, j) in ((1, k - 1), (2, k), (3, k + 1))
+            1 <= j <= Nt || continue
+            _add_product!(Kg, A, side, R[j], 1:Nr, length(pspec.bin_entries[j]))
+        end
+        _add_product!(Kg, A, 2, R[k], (Nr+1):Ns, length(pspec.bin_entries[k]))
     end
     return nothing
 end
@@ -578,9 +752,6 @@ function jacobian(problem::FitProblem, theta::AbstractVector{FT};
     nt = nbins(pspec.trace)
     nlambda = length(problem.experiment.lambda)
 
-    problem.experiment.integration === nothing || throw(ArgumentError(
-        "jacobian: an experiment with a time-bin integration has no Jacobian until Step 4.P.2"))
-
     expt = unflatten(problem.experiment, pspec, theta; channel=problem.channel)
 
     kernel_effects0 = _kernel_effects(expt)
@@ -624,14 +795,20 @@ function jacobian(problem::FitProblem, theta::AbstractVector{FT};
     prefactor_flag = _prefactor_flag(expt.prefactor)
     gain = expt.gain
 
-    cache_factory = () -> (_widen_trace(pspec.trace, DFT), Vector{DFT}(undef, pspec.nslots),
-        _make_cache(DFT, nlambda))
+    previous_blocks, next_blocks = Matrix{FT}[], Matrix{FT}[]
+    if expt.integration === nothing
+        cache_factory = () -> (_widen_trace(pspec.trace, DFT), Vector{DFT}(undef, pspec.nslots),
+            _make_cache(DFT, nlambda))
 
-    foreach_bin!(nt, cache_factory; scheduler=problem.scheduler) do j, cache
-        work_trace, vals, col_cache = cache
-        _jacobian_bin!(blocks[j], kernel_globals, j, work_trace, vals, col_cache, pspec, nvar, G,
-            kernel_global_idx, kernel_global_of_var, kernel_effects0, kernel_bindings,
-            probe0, collection0, lambda0, prefactor_flag, theta, gain)
+        foreach_bin!(nt, cache_factory; scheduler=problem.scheduler) do j, cache
+            work_trace, vals, col_cache = cache
+            _jacobian_bin!(blocks[j], kernel_globals, j, work_trace, vals, col_cache, pspec, nvar, G,
+                kernel_global_idx, kernel_global_of_var, kernel_effects0, kernel_bindings,
+                probe0, collection0, lambda0, prefactor_flag, theta, gain)
+        end
+    else
+        previous_blocks, next_blocks = _integrated_blocks!(blocks, kernel_globals, expt, expt.integration, pspec,
+            theta, kernel_effects0, kernel_bindings, kernel_global_of_var, G, DFT, Int(chunk), problem.scheduler)
     end
 
     response, curve0, Klambda, Kt = _jacobian_shared(expt, nlambda, FT)
@@ -650,7 +827,7 @@ function jacobian(problem::FitProblem, theta::AbstractVector{FT};
 
     return FitJacobian{FT}(blocks, kernel_globals, chain_globals, kernel_global_idx,
         chain_global_idx, chain_blocks, chain_block_idx, response, Klambda, Kt, reg_rows, reg_cols,
-        reg_coeffs)
+        reg_coeffs, previous_blocks, next_blocks)
 end
 
 # ------------------------------------------------------------------------------------------
@@ -823,6 +1000,12 @@ function jvp!(out::AbstractVector, problem::FitProblem, Jac::FitJacobian{FT}, v:
         isempty(bj) && continue
         @views mul!(Q[:, j], Jac.blocks[j], v[bj], true, true)
     end
+    for k in eachindex(Jac.previous_blocks)     # Phase 4.P: empty without a TimeBinIntegration
+        size(Jac.previous_blocks[k], 2) == 0 ||
+            @views mul!(Q[:, k], Jac.previous_blocks[k], v[pspec.bin_entries[k-1]], true, true)
+        size(Jac.next_blocks[k], 2) == 0 ||
+            @views mul!(Q[:, k], Jac.next_blocks[k], v[pspec.bin_entries[k+1]], true, true)
+    end
     for (k, idx) in enumerate(Jac.kernel_global_idx)
         vk = v[idx]
         iszero(vk) && continue
@@ -903,6 +1086,12 @@ function jtvp!(out::AbstractVector, problem::FitProblem, Jac::FitJacobian{FT}, w
         bj = pspec.bin_entries[j]
         isempty(bj) && continue
         @views out[bj] .+= transpose(Jac.blocks[j]) * U[:, j]
+    end
+    for k in eachindex(Jac.previous_blocks)     # Phase 4.P
+        size(Jac.previous_blocks[k], 2) == 0 ||
+            @views out[pspec.bin_entries[k-1]] .+= transpose(Jac.previous_blocks[k]) * U[:, k]
+        size(Jac.next_blocks[k], 2) == 0 ||
+            @views out[pspec.bin_entries[k+1]] .+= transpose(Jac.next_blocks[k]) * U[:, k]
     end
 
     if problem.regularizer !== nothing
@@ -1080,6 +1269,17 @@ function _gauss_newton_diagonal(problem::FitProblem, Jac::FitJacobian)
             for (k, theta_idx) in enumerate(bj)
                 d[theta_idx] += _weighted_sumabs2(colvec, view(U, :, k))
             end
+        end
+    end
+
+    # --- the neighbours' blocks (Phase 4.P; no Kt stands beside an integration). Window k's rows are its own
+    # column's, and a bin's entry reaches one window through one block only, so each square stands alone. ---
+    for k in eachindex(Jac.previous_blocks), (B, j) in ((Jac.previous_blocks[k], k - 1), (Jac.next_blocks[k], k + 1))
+        size(B, 2) == 0 && continue
+        U = Jac.Klambda === nothing ? B : Jac.Klambda * B
+        wcol = view(respsig2, :, k)
+        for (i, theta_idx) in enumerate(pspec.bin_entries[j])
+            d[theta_idx] += _weighted_sumabs2(wcol, view(U, :, i))
         end
     end
 
