@@ -100,11 +100,30 @@ function _resolve_leaf(p::Plasma, path::LeafPath)
             throw(ArgumentError(
                 "\"$(string(path))\" is not a leaf; expected T, u, fraction, charge (ions) or f.<parameter>"))
         end
+    elseif root == "volume_gradient"
+        (length(segs) >= 3 && segs[2] in ("relative", "absolute") && segs[3] != "volume_gradient") ||
+            throw(ArgumentError(
+                "\"$(string(path))\" is not a spread across the volume; expected " *
+                "volume_gradient.relative.<leaf> or volume_gradient.absolute.<leaf>"))
+        leaf = _resolve_leaf(p, LeafPath(segs[3:end]))
+        leaf.shape && throw(ArgumentError(
+            "\"$(string(path))\": a shape parameter cannot be spread across the volume"))
+        leaf.field === :fraction && throw(ArgumentError(
+            "\"$(string(path))\": a fraction cannot be spread across the volume"))
+        leaf.field === :charge && throw(ArgumentError(
+            "\"$(string(path))\": a charge cannot be spread across the volume"))
+        (segs[2] == "relative" && leaf.field === :u) && throw(ArgumentError(
+            "\"$(string(path))\": a flow cannot have a relative spread, since its value can be zero; " *
+            "give an absolute one"))
+        return LeafRef(:volume_gradient, 0, Symbol(segs[2]), false)
     else
         throw(ArgumentError(
             "\"$(string(path))\" must begin with \"n_e\", \"electrons\" or \"ions\""))
     end
 end
+
+# The segments of a path, or of a boundary key, that names a relative spread across the volume.
+_is_relative_spread(segs) = length(segs) >= 3 && segs[1] == "volume_gradient" && segs[2] == "relative"
 
 """
     _leaf_si_path(key::AbstractString) -> (si_path::String, factor::Float64)
@@ -114,7 +133,9 @@ keyword from `ACCEPTED_UNITS`) into the SI path and the multiplicative factor to
 segment is found in exactly one `ACCEPTED_UNITS` row, the SI segment is that row's own name
 (`:T_eV` -> `"T"`) and the factor is that keyword's; if found in no row, the segment is already
 SI or dimensionless and the factor is `1.0`; if found in more than one row, that is an error (it
-cannot happen with the rows that exist, and the check exists so a future collision is loud).
+cannot happen with the rows that exist, and the check exists so a future collision is loud). A key
+beginning `volume_gradient.relative` has its suffix replaced in the same way and the factor `1.0`,
+a relative spread across the volume being a fraction of its leaf.
 
 Spec D4, D28.
 """
@@ -133,6 +154,8 @@ function _leaf_si_path(key::AbstractString)
         factor = getfield(row, last_sym)
         si_segs = copy(segs)
         si_segs[end] = String(matches[1])
+        # a relative spread across the volume is a fraction: the unit suffix names its leaf only
+        _is_relative_spread(segs) && (factor = 1.0)
         return join(si_segs, "."), Float64(factor)
     else
         throw(ArgumentError("\"$key\" is ambiguous across unit rows: $matches"))
@@ -176,6 +199,10 @@ with no `leaves` at all, the constant trace, `values` a `0 x N_t` matrix.
 `fraction` rows are **not** checked to sum to one per bin (unlike `Plasma`'s own keyword
 constructor, which does): a fit may pass through a slightly non-neutral state, and
 `neutrality_residual` already reports it. This asymmetry is deliberate.
+
+A row may also be a spread of a leaf across the scattering volume, at the path
+`volume_gradient.relative.<leaf>` or `volume_gradient.absolute.<leaf>` (see `VolumeGradient`).
+`plasma(trace, j)` does not read it.
 
 `conventions.md` Section 4 (OQ-12, OQ-16); spec D6.
 """
@@ -457,7 +484,8 @@ function PlasmaTrace(snapshots::AbstractVector{<:Plasma}; axis_name::Symbol=:t, 
     wanted_paths = LeafPath[]
     for s in leaves
         path = LeafPath(String(s))
-        _resolve_leaf(template, path)
+        _resolve_leaf(template, path).set === :volume_gradient && throw(ArgumentError(
+            "\"$(string(path))\" is a spread across the volume, which a snapshot does not hold"))
         push!(wanted_paths, path)
     end
     wanted_strs = Set(string.(wanted_paths))
@@ -508,6 +536,8 @@ The SI value of the leaf `ref` names, read from `p`.
 """
 function _leaf_value(p::Plasma, ref::LeafRef)
     ref.set === :n_e && return p.n_e
+    ref.set === :volume_gradient && throw(ArgumentError(
+        "a spread across the volume has no value on a plasma; give it a row of the trace"))
     sp = ref.set === :electrons ? p.electrons[ref.index] : p.ions[ref.index]
     ref.shape && return parameters(sp.f)[ref.field]
     ref.field === :T && return sp.T
@@ -663,6 +693,7 @@ function Base.show(io::IO, trace::PlasmaTrace)
 end
 
 function _leaf_display_unit(path::LeafPath)
+    _is_relative_spread(path.segments) && return "", 1.0
     sym = Symbol(path.segments[end])
     if hasproperty(ACCEPTED_UNITS, sym)
         row = getfield(ACCEPTED_UNITS, sym)

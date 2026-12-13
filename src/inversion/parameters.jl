@@ -1144,7 +1144,7 @@ function unflatten(expt::Experiment, pspec::ParameterSpec, theta::AbstractVector
 
     return Experiment(; trace=work_trace, probe=expt.probe, collection=expt.collection,
         lambda_m=expt.lambda, effects=new_effects, prefactor=expt.prefactor, gain=expt.gain,
-        integration=expt.integration)
+        integration=expt.integration, volume_gradient=expt.volume_gradient)
 end
 
 # --- show (spec D40) ---

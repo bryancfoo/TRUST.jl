@@ -5,7 +5,8 @@ using Printf: @printf
 
 """
     Experiment{FT<:Real, T<:PlasmaTrace{FT}, PB<:ProbeBeam, CO<:Collection, L<:AbstractVector,
-               A<:AbstractVector, E<:Tuple, O<:Tuple, B<:Union{Nothing,TimeBinIntegration}}
+               A<:AbstractVector, E<:Tuple, O<:Tuple, B<:Union{Nothing,TimeBinIntegration},
+               V<:Union{Nothing,VolumeGradient}}
 
 A `PlasmaTrace`, a `ProbeBeam`, a `Collection`, the detector axes (`lambda` in m, `t` in s, both
 strictly increasing), and the instrument chain **already sorted into canonical order** —
@@ -17,7 +18,7 @@ their own — `_streak_eltype` is where all of that is finally reconciled (spec 
 
 Built with `Experiment(; trace, probe, collection, lambda_nm | lambda_m = nothing,
 t_ns | t_s = nothing, effects = (), prefactor::Symbol = :first_order, gain::Symbol = :none,
-integration = nothing)`.
+integration = nothing, volume_gradient = nothing)`.
 The time axis is the trace's: if `t_ns`/`t_s` is omitted, `expt.t` is `trace.axis`; if given, it
 must agree with `trace.axis` to `rtol = 1e-12` (else an error naming the first bin that
 disagrees), and the *stored* axis is still `trace.axis` — two sources of truth for one axis is the
@@ -35,10 +36,15 @@ check, takes it ([OQ-57](../../dev/open_questions.md#oq-57), Phase 4.H spec D5, 
 `integration` is `nothing` (the default: the model at each bin's one time) or a `TimeBinIntegration`, the model averaged over
 each bin's window ([OQ-73](../../dev/open_questions.md#oq-73)); it is refused beside a `TemporalIRF`.
 
+`volume_gradient` is `nothing` (the default: one plasma a bin) or a `VolumeGradient`, the model averaged over a spread of
+plasma values across the scattering volume ([OQ-74](../../dev/open_questions.md#oq-74)). It must have been built from
+this trace, and a trace that holds a spread row needs it. It may stand beside a `TemporalIRF` and beside a
+`TimeBinIntegration`.
+
 Spec D15, D40, D44.
 """
 struct Experiment{FT<:Real,T<:PlasmaTrace{FT},PB<:ProbeBeam,CO<:Collection,L<:AbstractVector,
-    A<:AbstractVector,E<:Tuple,O<:Tuple,B<:Union{Nothing,TimeBinIntegration}}
+    A<:AbstractVector,E<:Tuple,O<:Tuple,B<:Union{Nothing,TimeBinIntegration},V<:Union{Nothing,VolumeGradient}}
     trace::T
     probe::PB
     collection::CO
@@ -49,6 +55,7 @@ struct Experiment{FT<:Real,T<:PlasmaTrace{FT},PB<:ProbeBeam,CO<:Collection,L<:Ab
     prefactor::Symbol
     gain::Symbol
     integration::B
+    volume_gradient::V
 end
 
 """
@@ -182,7 +189,8 @@ end
 
 function Experiment(; trace::PlasmaTrace, probe::ProbeBeam, collection::Collection, effects=(),
     prefactor::Symbol=:first_order, gain::Symbol=:none,
-    integration::Union{Nothing,TimeBinIntegration}=nothing, kwargs...)
+    integration::Union{Nothing,TimeBinIntegration}=nothing,
+    volume_gradient::Union{Nothing,VolumeGradient}=nothing, kwargs...)
     t_row = getfield(ACCEPTED_UNITS, :t)
     t_given = any(k -> haskey(kwargs, k), keys(t_row))
 
@@ -210,13 +218,15 @@ function Experiment(; trace::PlasmaTrace, probe::ProbeBeam, collection::Collecti
     _check_per_bin_scale(sorted_effects, length(trace.axis))
 
     _check_integration(integration, trace, sorted_effects)
+    _check_volume_gradient(volume_gradient, trace)
 
     operators = map(e -> _prepare(e, lambda, t), sorted_effects)
 
     FT = eltype(trace)
     return Experiment{FT,typeof(trace),typeof(probe),typeof(collection),typeof(lambda),typeof(t),
-        typeof(sorted_effects),typeof(operators),typeof(integration)}(
-        trace, probe, collection, lambda, t, sorted_effects, operators, prefactor, gain, integration)
+        typeof(sorted_effects),typeof(operators),typeof(integration),typeof(volume_gradient)}(
+        trace, probe, collection, lambda, t, sorted_effects, operators, prefactor, gain, integration,
+        volume_gradient)
 end
 
 """
@@ -249,6 +259,7 @@ function Base.show(io::IO, ::MIME"text/plain", expt::Experiment)
     println(io)
     expt.gain === :none || println(io, "  gain:       :", expt.gain)
     expt.integration === nothing || println(io, "  integration: ", expt.integration)
+    expt.volume_gradient === nothing || println(io, "  volume gradient: ", expt.volume_gradient)
     println(io, "  chain:")
     for e in expt.effects
         print(io, "    ")

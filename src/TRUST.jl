@@ -22,6 +22,7 @@ include("scattering/spectrum.jl")         # new: needs wavevector and spectral_d
 include("instrument/effects.jl")          # new (2.2): needs ProbeBeam, Collection, Plasma, LeafRef
 include("instrument/background.jl")       # new (2.2)
 include("instrument/integration.jl")
+include("instrument/volume_gradient.jl")
 include("instrument/experiment.jl")       # new (2.2): needs the effects and PlasmaTrace
 include("instrument/measure.jl")          # new (2.2/2.3): needs Experiment and spectrum!
 include("instrument/resonance.jl")        # new (4.F.2): the EPW resonance's width; needs PixelIntegration, dielectric
@@ -80,6 +81,7 @@ export AbstractInstrumentEffect, SpectralIRF, TemporalIRF, KSmearing, GradientSm
        ImageBackground, RationalBackground, GaussianKernel, TabulatedKernel, PixelIntegration,
        TabulatedKSmearing
 export TimeBinIntegration
+export VolumeGradient
 export Experiment, measure, ideal_streak, ideal_streak!, islinear, stage, samples, apply!
 export foreach_bin!, pin_blas_threads
 

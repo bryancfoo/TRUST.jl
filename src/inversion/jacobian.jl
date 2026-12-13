@@ -748,6 +748,9 @@ Spec D17, D18, D19.
 """
 function jacobian(problem::FitProblem, theta::AbstractVector{FT};
     chunk::Integer=JACOBIAN_CHUNK) where {FT<:Real}
+    # the dual pass would leave the spread out and return a wrong derivative (Phase 4.Q; removed at Step 4.Q.2)
+    problem.experiment.volume_gradient === nothing || throw(ArgumentError(
+        "jacobian: an experiment with a volume gradient has no Jacobian until Step 4.Q.2"))
     pspec = problem.pspec
     nvar = length(pspec.variables)
     nt = nbins(pspec.trace)

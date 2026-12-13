@@ -134,10 +134,47 @@ function _kernel_effects(expt::Experiment)
 end
 
 """
+    _accumulate_volume!(col, p, values, j, g, probe, collection, lambda, effects, first_order, gain)
+
+Adds to `col` the spectrum of the plasma `p`, averaged over the scattering volume: the one place the spatial sum is
+made, outside every in-kernel effect's samples. `values[:, j]` holds the spreads at `p`'s bin or node. With
+`g === nothing` it is one call of `_accumulate!` with weight one. With a `VolumeGradient` it is one call per sample,
+each at `p` with every spread leaf offset, weighted `1/g.samples` (Phase 4.Q; `VolumeGradient` states the formulas).
+"""
+function _accumulate_volume!(col, p, values, j, ::Nothing, probe, collection, lambda, effects::Tuple, first_order,
+                             gain::Symbol)
+    return _accumulate!(col, p, probe, collection, lambda, effects, one(eltype(col)), first_order, gain)
+end
+
+function _accumulate_volume!(col, p, values, j, g::VolumeGradient, probe, collection, lambda, effects::Tuple,
+                             first_order, gain::Symbol)
+    w = one(eltype(col)) / g.samples
+    for q in 1:g.samples
+        s = -1 + (2q - 1) / g.samples
+        pq = _spread_plasma(p, values, j, s, g.refs, g.rows, g.relative)
+        _accumulate!(col, pq, probe, collection, lambda, effects, w, first_order, gain)
+    end
+    return col
+end
+
+# `p` with every spread leaf at its value at the coordinate `s`. By recursion over the three tuples, as _accumulate!
+# walks the effects, so that nothing allocates. `ref` is the leaf's own, never the spread row's.
+_spread_plasma(p, values, j, s, ::Tuple{}, ::Tuple{}, ::Tuple{}) = p
+function _spread_plasma(p, values, j, s, refs::Tuple, rows::Tuple, relative::Tuple)
+    ref = first(refs)
+    x = _leaf_value(p, ref)
+    d = values[first(rows), j]
+    xq = first(relative) ? x * (1 + d * s) : x + d * s
+    return _spread_plasma(_with_leaf(p, ref, xq), values, j, s, Base.tail(refs), Base.tail(rows),
+        Base.tail(relative))
+end
+
+"""
     _bin_kernel!(P::AbstractMatrix, expt::Experiment, j::Integer, cache::BinCache)
 
 The per-bin kernel: materializes `plasma(expt.trace, j)`, zeroes and accumulates into
-`cache.column` over the in-kernel effects' samples, then writes the column into `P[:, j]`.
+`cache.column` over the volume's samples (`_accumulate_volume!`) and, at each, the in-kernel effects' samples, then
+writes the column into `P[:, j]`.
 Allocation-free in the value pass and the dual pass alike (XP13).
 
 Spec D16.
@@ -146,8 +183,8 @@ function _bin_kernel!(P::AbstractMatrix, expt::Experiment, j::Integer, cache::Bi
     p = plasma(expt.trace, j)
     col = cache.column
     fill!(col, zero(eltype(col)))
-    _accumulate!(col, p, expt.probe, expt.collection, expt.lambda, _kernel_effects(expt),
-        one(eltype(col)), _prefactor_flag(expt.prefactor), expt.gain)
+    _accumulate_volume!(col, p, expt.trace.values, j, expt.volume_gradient, expt.probe, expt.collection, expt.lambda,
+        _kernel_effects(expt), _prefactor_flag(expt.prefactor), expt.gain)
     @inbounds for l in eachindex(col)
         P[l, j] = col[l]
     end
@@ -202,8 +239,8 @@ function _window_kernel!(P::AbstractMatrix, expt::Experiment, b::TimeBinIntegrat
     Nm = b.held[k] ? 1 : b.substeps
     for m in 1:Nm
         _node_values!(node.values, expt.trace.values, b, m, k)
-        _accumulate!(col, plasma(node, 1), expt.probe, expt.collection, expt.lambda, _kernel_effects(expt),
-            one(eltype(col)), _prefactor_flag(expt.prefactor), expt.gain)
+        _accumulate_volume!(col, plasma(node, 1), node.values, 1, expt.volume_gradient, expt.probe, expt.collection,
+            expt.lambda, _kernel_effects(expt), _prefactor_flag(expt.prefactor), expt.gain)
     end
     @inbounds for l in eachindex(col)
         P[l, k] = Nm == 1 ? col[l] : col[l] / Nm
