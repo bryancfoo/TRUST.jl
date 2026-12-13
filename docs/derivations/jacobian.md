@@ -81,7 +81,9 @@ parameter) affects `P` at *every* bin, not one: `∂P[:,j]/∂θ_v ≠ 0` for ev
 contribution to `∂M` is the same convolution applied to the whole `N_λ × N_t` slice
 `∂P/∂θ_v`, not to a single column. This is `kernel_globals[:,:,k]`, D17's third field: one full
 `N_λ × N_t` matrix per kernel global, not a sum over bins (the sum over bins appears only in
-`jtvp!`, contracting over pixels).
+`jtvp!`, contracting over pixels). The scalar may reach that leaf or in-kernel parameter
+directly, or through one or more dependents (`r` in `Ti = "r * Te"`); the dual pass needs nothing
+more for the second case, since it evaluates the dependents on the seeded values.
 
 ## 3. The per-bin dual pass: seeding and the split
 

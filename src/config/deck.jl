@@ -2139,16 +2139,7 @@ bound to nothing.
 """
 function _variable_channels(pspec::ParameterSpec, nchannels::Int)
     nvar = length(pspec.variables)
-    dep_vars = Vector{Set{Int}}(undef, length(pspec.dependents))
-    for (k, dep) in enumerate(pspec.dependents)
-        refs = Set{Int}()
-        _referenced_slots!(refs, dep.node)
-        acc = Set{Int}()
-        for r in refs
-            r <= nvar ? push!(acc, r) : union!(acc, dep_vars[r-nvar])
-        end
-        dep_vars[k] = acc
-    end
+    dep_vars = _dependent_variables(pspec)
     reach = [Set{Int}() for _ in 1:nvar]
     for b in pspec.bindings
         vars = b.slot <= nvar ? Set([b.slot]) : dep_vars[b.slot-nvar]

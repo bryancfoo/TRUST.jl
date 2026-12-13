@@ -761,3 +761,58 @@ end
     @test all(iszero, @view J_ideal[:, dlam_idx])
     @test all(iszero, @view J_dense[:, dlam_idx])
 end
+
+# ------------------------------------------------------------------------------------------
+# JT19 (Step 4.Q.0): a fitted scalar that reaches the model only through dependents has its
+# column. `r` reaches the ion temperature through two dependents, `h` KSmearing's half angle
+# through one; neither, nor `ratio`, is bound to anything itself.
+# ------------------------------------------------------------------------------------------
+
+@testset "JT19: a scalar read only by dependents" begin
+    trace = PlasmaTrace(_jt_p2_template(); t_ns=[0.0, 1.0, 2.0])
+    probe = ProbeBeam(lambda_probe_nm=263.25)
+    collection = Collection(theta_deg=60.0, k_model=:exact)
+    lambda_m = collect(range(262.5, 264.0; length=8)) .* 1e-9
+    expt = Experiment(trace=trace, probe=probe, collection=collection, lambda_m=lambda_m,
+        effects=(KSmearing(half_angle_deg=2.0, nodes=3), Sensitivity(scale=1.0e-6)))
+
+    v_Te = FittedVariable("Te"; bounds=(100.0, 800.0), init=400.0, time_varying=true)
+    v_r = FittedVariable("r"; bounds=(0.1, 0.9), init=0.5)
+    v_h = FittedVariable("h"; bounds=(0.5, 4.0), init=2.0)
+    pspec = ParameterSpec(expt; variables=[v_Te, v_r, v_h],
+        dependents=["ratio" => "0.8 * r", "Ti" => "ratio * Te", "half" => "h * 0.017453292519943295"],
+        bindings=["Te" => "electrons.e.T_eV", "Ti" => "ions.D.T_eV", "half" => (1, :half_angle)])
+
+    working = _jt_working(expt, pspec)
+    theta0 = flatten(pspec)
+    data = _jt_data(working, pspec, theta0)
+    problem = FitProblem(working, pspec, data)
+    theta = _jt_perturb(theta0, 0.02)
+
+    ntheta = pspec.ntheta
+    idx_r = pspec.offsets[2]
+    idx_h = pspec.offsets[3]
+
+    Jac = jacobian(problem, theta)
+    J_oracle = ForwardDiff.jacobian(th -> residuals(problem, th), theta)
+    _, J_dense = _jt_dense_transcription(Jac, problem, ntheta)
+
+    @test Jac.kernel_global_idx == [idx_r, idx_h]
+    @test maximum(abs, @view J_oracle[:, idx_r]) > 0
+    @test maximum(abs, @view J_oracle[:, idx_h]) > 0
+
+    worst = 0.0
+    worst_col = 0
+    for k in 1:ntheta
+        colref = @view J_oracle[:, k]
+        colours = @view J_dense[:, k]
+        floor_k = 1e-10 * maximum(abs, colref)
+        relerr = maximum(abs.(colours .- colref) ./ max.(abs.(colref), floor_k))
+        if relerr > worst
+            worst = relerr
+            worst_col = k
+        end
+        @test relerr <= 1e-10
+    end
+    @info "JT19 worst relative error" worst worst_col idx_r idx_h
+end

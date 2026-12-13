@@ -37,7 +37,8 @@ matrix outside a test.
 - `blocks[j]` is `N_lambda x p_j`: `dP[:,j] / d(bin-j entries)`, `p_j = length(bin_entries[j])`.
 - `kernel_globals` is `N_lambda x N_t x n_kernel_global`: `dP / d(kernel global)`, one whole
   `N_lambda x N_t` slice per scalar fitted variable that affects `P` (bound to a plasma leaf, or
-  to an in-kernel effect's parameter -- `KSmearing`, `GradientSmearing`, `WavelengthCalibration`).
+  to an in-kernel effect's parameter -- `KSmearing`, `GradientSmearing`, `WavelengthCalibration`;
+  the scalar may reach that target directly or through one or more dependents).
 - `chain_globals[c]` is one `N_lambda x N_t` matrix per scalar fitted variable bound to a
   chain-stage effect parameter (`SpectralIRF`/`TemporalIRF`'s `sigma`, `Sensitivity`'s `scale`,
   or a background coefficient): `dM / d(chain global)`, already the closed form times the
@@ -759,13 +760,15 @@ function jacobian(problem::FitProblem, theta::AbstractVector{FT};
 
     kernel_bindings = _collect_kernel_bindings(pspec, expt, nkernel_eff; channel=problem.channel)
 
+    dep_vars = _dependent_variables(pspec)
     kernel_global_var = Int[]
     for i in 1:nvar
         v = pspec.variables[i]
         (v.vary && !v.time_varying) || continue
         affects_P = false
         for b in pspec.bindings
-            b.slot == i || continue
+            # the binding concerns variable i directly, or through the dependent it is bound to
+            (b.slot == i || (b.slot > nvar && i in dep_vars[b.slot-nvar])) || continue
             if b.kind === :leaf
                 affects_P = true
             elseif b.kind === :effect && b.channel == problem.channel && 1 <= b.effect <= nkernel_eff && _chain_order(expt.effects[b.effect]) == 1

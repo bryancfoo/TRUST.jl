@@ -867,6 +867,28 @@ function ParameterSpec(expt::Experiment; variables, dependents=(), intervals=(),
         bindings=bindings, axis_unit=axis_unit)
 end
 
+"""
+    _dependent_variables(pspec::ParameterSpec) -> Vector{Set{Int}}
+
+Entry `k` is the set of indices into `pspec.variables` that dependent `k` reads, directly or
+through earlier dependents. One pass in order suffices, `pspec.dependents` being stored in
+topological order (D8). A binding to dependent `k` has slot `length(pspec.variables) + k`.
+"""
+function _dependent_variables(pspec::ParameterSpec)
+    nvar = length(pspec.variables)
+    dep_vars = Vector{Set{Int}}(undef, length(pspec.dependents))
+    for (k, dep) in enumerate(pspec.dependents)
+        refs = Set{Int}()
+        _referenced_slots!(refs, dep.node)
+        acc = Set{Int}()
+        for r in refs
+            r <= nvar ? push!(acc, r) : union!(acc, dep_vars[r-nvar])
+        end
+        dep_vars[k] = acc
+    end
+    return dep_vars
+end
+
 # ------------------------------------------------------------------------------------------
 # D13: the bound-proximity flag
 # ------------------------------------------------------------------------------------------
