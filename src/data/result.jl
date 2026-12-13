@@ -182,6 +182,9 @@ none is written without its keyword.
 order. Written for every caller, with no keyword, since it is read off `result` alone, as
 `fit/near_bound_fraction` is; inside `trust-result-3`, and RE1's fixture has no such entry.
 
+**`time_bin_integration/` (Phase 4.P), only when the fitted experiments carry one**: `method`, `substeps`, and the windows'
+edges `starts` and `ends` in s. The layout string does not change.
+
 **`stages` (Phase 4.F spec D7), only when given** (`fit(deck)` passes `_staged_fit`'s return for a
 deck with `procedure = "staged"`): `stages/names`, `stages/start` (the joint fit's start, in `y`),
 `stages/polish_decreases`, `stages/sources/variable` and `stages/sources/channel`, and, per stage,
@@ -417,6 +420,14 @@ function write_result(path::AbstractString, result::FitResult;
             end
         end
 
+        b = first(result.experiments).integration      # Phase 4.P: only when the fit was integrated
+        if b !== nothing
+            f["time_bin_integration/method"] = string(b.method)
+            f["time_bin_integration/substeps"] = Int64(b.substeps)
+            f["time_bin_integration/starts"] = Vector{Float64}(b.starts)
+            f["time_bin_integration/ends"] = Vector{Float64}(b.ends)
+        end
+
         # Phase 4.F spec D7: the staged procedure's stages, only when given (fit(deck) passes
         # _staged_fit's return for a staged deck).
         if stages !== nothing
@@ -470,7 +481,7 @@ end
 Reads a result written by `write_result`, returning plain arrays and strings, like `read_trace`'s
 own `:arrays` mode: `(; layout_version, meta, deck, axis_name, axis, axis_unit,
 axis_boundary_unit, variables, dependents, leaves, fit, trajectory, channels, scan, laplace,
-calibration_scan, scatter, stages)`. `variables` and `dependents` are `Dict{String,<:NamedTuple}` keyed by name;
+calibration_scan, scatter, stages, time_bin_integration)`. `variables` and `dependents` are `Dict{String,<:NamedTuple}` keyed by name;
 `leaves` is `Dict{String,Vector{Float64}}` keyed by SI leaf path; `fit` and `trajectory` are
 `NamedTuple`s of the file's own `fit/*` and `trajectory/*` datasets; `channels` (D40) is a
 `Vector{<:NamedTuple}`, one per channel in channel order, each `(; name, weight, chi2, npixels,
@@ -500,6 +511,9 @@ sigma_post, sigma_samp, near_bound)`, `sigma_post`/`sigma_samp`/`near_bound` eac
 coarse_bin, counts, status, decrease, values, near_bound, s_stat, n_near_bound)`, `values`,
 `near_bound`, `s_stat` and `n_near_bound` each `Dict{String,<:AbstractArray}` keyed by variable
 name, in the same forms as `calibration_scan`'s.
+
+**`time_bin_integration` (Phase 4.P)**: `nothing` when the model was not integrated over its windows, else `(; method,
+substeps, starts, ends)`, the windows' edges in s.
 
 **`stages` (Phase 4.F spec D7)**: `nothing` when the file carries no `stages/*` group, else `(; names,
 start, polish_decreases, sources, channels)`, `sources` a `Dict{String,String}` from each fitted
@@ -668,6 +682,10 @@ function read_result(path::AbstractString)
             )
         end
 
+        time_bin_integration = !haskey(f, "time_bin_integration") ? nothing :
+            (method=f["time_bin_integration/method"], substeps=f["time_bin_integration/substeps"],
+             starts=f["time_bin_integration/starts"], ends=f["time_bin_integration/ends"])
+
         stages = nothing
         if haskey(f, "stages")
             records = Dict{String,Any}()
@@ -701,6 +719,6 @@ function read_result(path::AbstractString)
 
         return (; layout_version=version, meta, deck, axis_name, axis, axis_unit,
             axis_boundary_unit, variables, dependents, leaves, fit, trajectory, channels, scan,
-            laplace, calibration_scan, scatter, stages)
+            laplace, calibration_scan, scatter, stages, time_bin_integration)
     end
 end

@@ -98,6 +98,28 @@ function iaw_shock_problem(; nlambda=512, nt=256)
 end
 
 """
+    density_rise_problem(; nlambda = 256, nt = 768, rise_ns = 0.1)
+
+An electron plasma wave streak whose density rises with the time constant `rise_ns` at 1.2 ns, fast enough that the
+peak moves by a good part of its own width inside one of the windows `density_rise.toml` averages over: the problem
+Phase 4.P's time-bin integration is for. `nt` source columns over 0 to 2.4 ns, at the columns' centres. No temporal
+response: the integration cannot stand beside one. The noise is `GaussianNoise`, 10 counts and 2 % of the signal.
+"""
+function density_rise_problem(; nlambda=256, nt=768, rise_ns=0.1)
+    template = Plasma(n_e_cm3=3e19, electrons=(electrons(T_eV=300.0),),
+        ions=(ion(name="D", mass_amu=2.014, charge=1, T_eV=150),))
+    n_e_of_t(t) = 3.0e19 + 4.0e19 / (1 + exp(-(t - 1.2) / rise_ns))
+    Te_of_t(t) = 300 + 60 * t
+    t_ns = (collect(1:nt) .- 0.5) .* (2.4 / nt)
+    leaves = ("n_e_cm3" => n_e_of_t, "electrons.e.T_eV" => Te_of_t)
+    trace = PlasmaTrace(template; t_ns=t_ns, leaves=leaves)
+    effects = (SpectralIRF(fwhm_nm=0.5), Sensitivity(scale=1.0e-4), ConstantBackground(level=25.0))
+    return (; name="density_rise", trace, probe=ProbeBeam(lambda_probe_nm=263.25),
+        collection=Collection(theta_deg=60, k_model=:exact), lambda=collect(range(225e-9, 256e-9; length=nlambda)), effects,
+        noise=GaussianNoise(a=10.0, b=0.02), seed=20261212, leaves)
+end
+
+"""
     build_experiment(problem) -> Experiment
 
 Builds the `Experiment` for one of the three problem `NamedTuple`s above.

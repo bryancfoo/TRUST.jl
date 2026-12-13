@@ -456,7 +456,7 @@ const _FIT_VARIABLE_KEYS = ("bounds", "init", "time_varying", "vary", "interval"
 
 function _validate_fit_scalars(given::AbstractDict)
     _check_known_keys(given, (_FIT_SCALAR_KEYS..., "intervals", "variables", "dependent", "regions",
-        "start", "hold"), "fit")
+        "start", "hold", "time_bin_integration"), "fit")
     sigma = get(given, "sigma", "supplied")
     sigma == "supplied" || throw(ArgumentError(
         "read_deck: \"fit.sigma\" must be \"supplied\"; sigma is frozen and supplied with the " *
@@ -465,6 +465,28 @@ function _validate_fit_scalars(given::AbstractDict)
     axis_unit in ("ns", "s") || throw(ArgumentError(
         "read_deck: \"fit.axis_unit\" must be \"ns\" or \"s\"; got \"$axis_unit\""))
     return Dict{String,Any}("sigma" => sigma, "axis_unit" => axis_unit)
+end
+
+const _TIME_BIN_INTEGRATION_KEYS = ("enabled", "method", "substeps")
+
+# [fit.time_bin_integration] (Phase 4.P): nothing when the deck has no such table, else the three keys resolved.
+# With enabled = false the other keys are validated all the same.
+_validate_time_bin_integration(::Nothing) = nothing
+function _validate_time_bin_integration(given)
+    where_ = "fit.time_bin_integration"
+    given isa AbstractDict || throw(ArgumentError("read_deck: \"$where_\" must be a table"))
+    _check_known_keys(given, _TIME_BIN_INTEGRATION_KEYS, where_)
+    enabled = get(given, "enabled", true)
+    enabled isa Bool || throw(ArgumentError("read_deck: \"$where_.enabled\" must be true or false; got $(repr(enabled))"))
+    method = get(given, "method", "midpoint")
+    method == "source_samples" && throw(ArgumentError(
+        "read_deck: \"$where_.method\" = \"source_samples\" is not built; the accepted method is \"midpoint\""))
+    method == "midpoint" || throw(ArgumentError(
+        "read_deck: \"$where_.method\" must be \"midpoint\"; got $(repr(method))"))
+    substeps = get(given, "substeps", 40)
+    (substeps isa Integer && !(substeps isa Bool) && substeps >= 1) || throw(ArgumentError(
+        "read_deck: \"$where_.substeps\" must be an integer >= 1; got $(repr(substeps))"))
+    return Dict{String,Any}("enabled" => enabled, "method" => method, "substeps" => Int(substeps))
 end
 
 function _validate_intervals_section(given::AbstractDict)
@@ -1296,6 +1318,7 @@ function read_deck(path::AbstractString)
     sections["fit_dependent"] = _validate_dependent_section(dependent_raw)
     sections["fit"] = _validate_fit_scalars(fit_raw)
     sections["fit_regions"] = _validate_regions(get(fit_raw, "regions", nothing))
+    sections["fit_time_bin_integration"] = _validate_time_bin_integration(get(fit_raw, "time_bin_integration", nothing))
     # Phase 4.I spec D8: the start and hold tables, nothing when the deck gives neither.
     sections["fit_start"] = _validate_series_table(get(fit_raw, "start", nothing), "start", sections["fit_variables"])
     sections["fit_hold"] = _validate_series_table(get(fit_raw, "hold", nothing), "hold", sections["fit_variables"])
@@ -1357,6 +1380,18 @@ function read_deck(path::AbstractString)
             haskey(sections["fit_intervals"], interval) && throw(ArgumentError(
                 "read_deck: [[fit.regions]] names interval \"$interval\", which [fit.intervals] " *
                 "also declares"))
+        end
+    end
+
+    if _integration_enabled(sections)
+        regions_given || throw(ArgumentError(
+            "read_deck: [fit.time_bin_integration] needs [[fit.regions]]: the windows it integrates over are the regions'"))
+        instruments = is_channel_form ? [("channel.$(e["name"]).instrument", e["instrument"]) for e in channel_entries] :
+                      [("instrument", sections["instrument"])]
+        for (where, instrument) in instruments
+            haskey(instrument, "temporal_irf") && throw(ArgumentError(
+                "read_deck: [fit.time_bin_integration] cannot stand beside \"$where.temporal_irf\": the detector's " *
+                "time response would have to act on the fine model before the average, which is not built"))
         end
     end
 
@@ -1641,6 +1676,25 @@ function _build_one_optimizer(key::String, section::AbstractDict)
     return ctor(; kwargs...)
 end
 
+_integration_enabled(s::AbstractDict) =
+    (t = get(s, "fit_time_bin_integration", nothing); t !== nothing && t["enabled"])
+
+# The windows average_regions averaged over, edge for edge, as the type (Phase 4.P); nothing when the table is
+# absent or not enabled.
+function _build_integration(s::AbstractDict, regions::AbstractVector{AveragingRegion}, axis::AbstractVector)
+    _integration_enabled(s) || return nothing
+    starts, ends = Float64[], Float64[]
+    for region in regions
+        h = (region.hi - region.lo) / region.nbins
+        for k in 1:region.nbins
+            push!(starts, region.lo + (k - 1) * h)
+            push!(ends, k == region.nbins ? region.hi : region.lo + k * h)
+        end
+    end
+    tbl = s["fit_time_bin_integration"]
+    return TimeBinIntegration(; t_s=axis, starts_s=starts, ends_s=ends, substeps=tbl["substeps"], method=Symbol(tbl["method"]))
+end
+
 function _build_optimizer(section::AbstractDict)
     procedure = section["procedure"]
     # Phase 4.F spec D3: a staged deck's optimizer is its joint stage's, built from the same
@@ -1828,7 +1882,8 @@ function _assemble_problem(s::AbstractDict, chan_list::AbstractVector,
     trace0 = PlasmaTrace(template; axis_name=:t, t_s=axis, leaves=())
     # The gain's key enters here, converted to the Symbol at the boundary (Phase 4.H spec D7, rule 7.3);
     # read_deck has filled its default, so every validated geometry carries it.
-    expt0s = [Experiment(; trace=trace0, probe=chan_probe[c], collection=chan_collection[c],
+    integration = _build_integration(s, regions, axis)
+    expt0s = [Experiment(; trace=trace0, integration=integration, probe=chan_probe[c], collection=chan_collection[c],
         lambda_m=chan_data[c].lambda, effects=effects_by_channel[c],
         gain=Symbol(chan_list[c]["geometry"]["gain"])) for c in 1:nchannels]
 
@@ -1872,6 +1927,7 @@ function _assemble_problem(s::AbstractDict, chan_list::AbstractVector,
 
     working = [Experiment(; trace=pspec.trace, probe=expt0s[c].probe, collection=expt0s[c].collection,
         lambda_m=expt0s[c].lambda, effects=expt0s[c].effects, prefactor=expt0s[c].prefactor,
+        integration=expt0s[c].integration,
         gain=expt0s[c].gain) for c in 1:nchannels]
 
     regularizer = _build_regularizer(s["regularizer"], pspec)
@@ -2056,6 +2112,8 @@ function effective_deck(deck::Deck, problem::AbstractFitProblem, ::AbstractOptim
         "intervals" => s["fit_intervals"], "variables" => variables,
         "dependent" => s["fit_dependent"])
     s["fit_regions"] === nothing || (fit_out["regions"] = s["fit_regions"])
+    get(s, "fit_time_bin_integration", nothing) === nothing ||
+        (fit_out["time_bin_integration"] = s["fit_time_bin_integration"])
     get(s, "fit_start", nothing) === nothing || (fit_out["start"] = s["fit_start"])
     get(s, "fit_hold", nothing) === nothing || (fit_out["hold"] = s["fit_hold"])
     out["fit"] = fit_out

@@ -349,6 +349,11 @@ once the component registry (`conventions.md` 7.2) exists to look shape names up
 layout itself, `TRACE_LAYOUT_VERSION` and `read_streak`/`write_streak`/`write_trace` are
 untouched.
 
+**The time-bin integration (Phase 4.P).** An optional group, present only when the model was averaged over its windows:
+`time_bin_integration/method` (`"midpoint"`), `time_bin_integration/substeps` (Int64), `time_bin_integration/starts` and
+`time_bin_integration/ends` (the windows' edges, s, one per bin). The layout string does not change: a file without the group
+is what it was, and an older reader ignores it.
+
 ## 4. The deck's channel form, and the pooled axis (Step 4.A.3b, D40)
 
 **`trust-deck-2`, no further bump.** `read_deck` accepts two mutually exclusive forms of a deck.
@@ -754,6 +759,10 @@ with h5py.File("readable.h5", "r") as f:
     spectrum = f["channels/main/data"][5]   # time bin 5's spectrum, against lam
     Te = f["params/T_e"][:]                 # (N_t,), in the unit f["units/T_e"][()].decode()
 ```
+
+**The time-bin integration (Phase 4.P).** `time_bin_integration/method` and `/substeps`, and two more lines of `README`, only
+when the model was averaged over its windows, which are the file's own `bin_lo_ns` and `bin_hi_ns`. The layout string does not
+change.
 
 ## 7. The rename of 2026-10-18 and the `otis-` alias
 

@@ -68,7 +68,8 @@ anyway).
 **What the one-bin fits do not model** (pitfall 41): a temporal IRF becomes the identity on a
 one-bin axis, so the decoupling into independent windows is exact only without one -- the same
 approximation OQ-24 item 3's "each detector slice fitted on its own" makes, stated and accepted
-for this phase, not corrected.
+for this phase, not corrected. **Nor is a window integrated over**: `[fit.time_bin_integration]` is left out of the window
+problems whatever the deck says (Phase 4.P), each fine window being fitted at its own averaged time.
 
 **Each window's data and model** (Phase 4.M spec D13, [OQ-63](../../dev/open_questions.md#oq-63)
 item 5): the returned `ScatterResult` also keeps, per channel, column `j` of `data`, `sigma` and
@@ -201,6 +202,7 @@ function slice_scatter(deck::Deck, result::FitResult;
     # one-bin axis, and the held values reach _assemble_problem through its held keyword.
     sw["fit_intervals"] = Dict{String,Any}()
     sw["fit_hold"] = nothing
+    sw["fit_time_bin_integration"] = nothing     # Phase 4.P: a window is fitted at its own time, never integrated
     for (_, entry) in sw["fit_variables"]
         entry["interval"] = 0
     end

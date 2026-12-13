@@ -276,6 +276,15 @@ a fit's printed summary names a scalar variable near a bound without a bin; the 
 admits Makie 0.24.13; and the derivation notes gain six rules learned from the first real-data fit. A
 `Bool` in a streak's metadata already wrote and read back as a `Bool`. Every fit is exactly what it was.
 
+**Phase 4.P (the model averaged over each time window) is complete.** Where a spectrum moves inside a fitted time window, the
+averaged data are broader than any one spectrum, and a fit at the window's one time pays for it with the plasma parameters. A
+deck table, `[fit.time_bin_integration]`, averages the model over each window at `substeps` equally spaced times (40 by default),
+the parameters linear in time between the fitted bins and held across a gap. On the synthetic density rise of
+`examples/density_rise.jl` the electron temperature's worst error in the bins the rise crosses falls from 2.1 to 0.14 eV and the
+fit's χ²/n from 19 to 1.06; the first and last bins, held at one value over half their window, read 0.9 eV off. The gain needs
+noise low enough to see the difference. It is off without the table, cannot stand beside a temporal response, and costs about
+`substeps` times the spectrum evaluations. `docs/derivations/time_bin_integration.md`.
+
 **Phase 5.A (the Hermite expansion) is complete.** A sixth velocity-distribution shape,
 `HermiteExpansion`, the Gram–Charlier series around the Maxwellian with four fittable coefficients `c3` to
 `c6`: `shape = { type = "HermiteExpansion", c3 = "c3_e", c4 = "c4_e" }` fits the skew (skewness `12√2 c3`)

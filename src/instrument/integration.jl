@@ -1,5 +1,5 @@
 # TimeBinIntegration: the model averaged over each fitted time window at N midpoint sub-nodes
-# (Phase 4.P, OQ-73). The windows, the nodes, and the interpolation plan of
+# (Phase 4.P, OQ-73; docs/derivations/time_bin_integration.md). The windows, the nodes, and the interpolation plan of
 # the trace's rows, computed once when the type is built.
 
 """
@@ -19,7 +19,7 @@ interpolation, so that the window needs one evaluation.
 `N = 1` is not "off": its node is the window's geometric midpoint, not the axis value `t[k]`.
 
 Given to `Experiment` as `integration`, whose trace's axis must be `t`. The edges must satisfy `starts[k] <= t[k] <=
-ends[k]`, and the windows must be in order and not overlap.
+ends[k]`, and the windows must be in order and not overlap. `docs/derivations/time_bin_integration.md`.
 """
 struct TimeBinIntegration
     method::Symbol

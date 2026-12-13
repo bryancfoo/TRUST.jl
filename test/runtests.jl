@@ -188,6 +188,9 @@ _wanted(name::AbstractString) = isempty(_TRUST_TESTS_TOKENS) ||
     if _wanted("staged fit")
         @safetestset "staged fit" begin include("config/test_deck_staged.jl") end
     end
+    if _wanted("integration deck")
+        @safetestset "integration deck" begin include("config/test_deck_integration.jl") end
+    end
     if _wanted("pixel integration")
         @safetestset "pixel integration" begin include("instrument/test_pixel_integration.jl") end
     end

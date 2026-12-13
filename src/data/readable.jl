@@ -52,6 +52,12 @@ No string in the file is empty but the elements of a flags array.
 The package's own record of the fit is result.jld2 beside this file.
 """
 
+# Appended to the README of a fit whose model was integrated over its windows, and of no other (Phase 4.P).
+const _READABLE_README_INTEGRATION = """
+time_bin_integration/: method and substeps. The model of this file is the spectrum averaged over each window
+[bin_lo_ns, bin_hi_ns] at that many equally spaced times, the parameters linear in time between the fitted bins.
+"""
+
 """
     write_readable(path, result::FitResult, problem::AbstractFitProblem;
                    deck = nothing, laplace = nothing, scatter = nothing) -> path
@@ -66,6 +72,7 @@ and a unit it has no name for is written `"-"`); the time axis `t_ns` and each b
 `mask` `UInt8`, 1 where fitted), `chi2` and `npixels` per bin over the fitted pixels, `chi2_total`
 and `weight`; `params/<name>`, `units/<name>` and `flags/<name>` for every variable and dependent, in
 the deck units `FitResult.values` already holds them in; the `fit/` summary; and, only when given,
+`time_bin_integration/` (`method` and `substeps`, only when the model was integrated, Phase 4.P),
 `laplace/` (`laplace`'s raw σ) and `scatter/` (`slice_scatter`'s windows, each with its own data and
 model, the per-bin quantiles and the held values, Phase 4.N spec D7). **The call rewrites the whole
 file**: opened with `"w"`, no append, no partial update.
@@ -124,7 +131,12 @@ function _write_readable(path::AbstractString, @nospecialize(result::FitResult),
 
     jldopen(path, "w") do f
         f["layout_version"] = READABLE_LAYOUT_VERSION
-        f["README"] = _READABLE_README
+        b = first(result.experiments).integration
+        f["README"] = b === nothing ? _READABLE_README : _READABLE_README * _READABLE_README_INTEGRATION
+        if b !== nothing
+            f["time_bin_integration/method"] = string(b.method)
+            f["time_bin_integration/substeps"] = Int64(b.substeps)
+        end
         f["source"] = String(source)
         (deck === nothing || isempty(deck)) || (f["deck"] = String(deck))
         t_ns = t_from_si.(result.pspec.axis, :t_ns)

@@ -1,0 +1,58 @@
+# The synthetic density-rise streak (examples/problems.jl, density_rise_problem), fitted with the model averaged over
+# each time window. Run `julia --project=. examples/density_rise.jl`, which writes the streak this deck reads, fits it
+# with and without [fit.time_bin_integration], and prints both against the truth.
+
+deck_version = "trust-deck-2"
+
+[data]
+file = "runs/density_rise_streak.jld2"
+
+[geometry]
+lambda_probe_nm = 263.25
+theta_deg = 60.0
+k_model = "exact"
+
+[[fit.regions]]
+t_range_ns = [0.0, 2.4]
+nbins = 24
+
+# The peak moves inside a window during the rise: average the model over each window at 40 equally spaced times, the
+# parameters linear in time between the fitted bins. enabled = false, or no table, compares the window's data with the
+# spectrum at the window's one fitted time. A temporal_irf cannot stand beside it.
+[fit.time_bin_integration]
+enabled = true
+method = "midpoint"
+substeps = 40
+
+[fit.variables]
+logn = { bounds = [19.0, 20.3], init = 19.6, time_varying = true }
+T_e  = { bounds = [50.0, 2000.0], init = 350.0, time_varying = true }
+
+[fit.dependent]
+ne_cm3 = "10^logn"
+
+[plasma]
+n_e_cm3 = "ne_cm3"
+
+[plasma.electrons.e]
+fraction = 1.0
+T_eV = "T_e"
+u_kms = 0.0
+
+[plasma.ions.D]
+mass_amu = 2.014
+charge = 1
+fraction = 1.0
+T_eV = 150.0
+u_kms = 0.0
+
+[instrument]
+spectral_irf = { fwhm_nm = 0.5 }
+sensitivity = { scale = 1.0e-4 }
+background = [{ type = "Constant", level = 25.0 }]
+
+[optimizer]
+procedure = "levenberg_marquardt"
+
+[output]
+dir = "runs/density_rise"
