@@ -14,7 +14,7 @@
 order ([OQ-13](../../dev/open_questions.md#oq-13)):
 
 - **Group 1, inside the per-bin kernel**: effects that change what physics is evaluated rather
-  than acting on the streak — `KSmearing`, `GradientSmearing`, `WavelengthCalibration`. Any
+  than acting on the streak — `KSmearing`, `WavelengthCalibration`. Any
   number of these may be given; they run in the user's own relative order. `PixelIntegration`
   (Section 7) is one more, at most one per chain, and always runs last of them, whatever the
   order given. `TabulatedKSmearing` (Section 8) is another of the first kind, any number of them.
@@ -99,7 +99,7 @@ Both IRFs share one builder, `_convolution_matrix(kernel, axis)` (spec D13):
 
 ## 3. The in-kernel effects
 
-All three are weighted sums over samples of the plasma, the probe and/or the collection, folded
+Both are weighted sums over samples of the collection or of the evaluation axis, folded
 by `_accumulate!` (spec D16):
 
 ```
@@ -109,11 +109,10 @@ P(λ) = Σ_q w_q · spectrum(p_q, probe_q, collection_q, λ)
 - **`KSmearing`.** The collection aperture is modelled as a uniform spread of angles of
   half-width `half_angle`: `θ_q = θ + half_angle·ξ_q` on Gauss–Legendre nodes `ξ_q` on
   `[-1, 1]`. Changes `θ` and therefore `k` (Sheffield's dispersion relation), not `ω`.
-- **`GradientSmearing`.** A normal distribution of one plasma leaf (a species' `T` or `u`, or
-  `n_e`) inside the scattering volume: `x_q = x + width·√2·ξ_q` (additive) on Gauss–Hermite
-  nodes `ξ_q`, or, for `n_e` only, `x_q = x·exp(width·√2·ξ_q)` (**multiplicative**, so the
-  smeared density stays strictly positive at any width and any node — EF11 is the reason this
-  form was chosen over an additive one).
+
+A spread of plasma values across the scattering volume is not an effect but `VolumeGradient`
+(`volume_gradient.md`), outside every effect here.
+
 - **`WavelengthCalibration`** (replaces the Phase 2/3 probe-wavelength-shift effect at Step
   4.A.1a, the user, 2026-09-21, [OQ-24](../../dev/open_questions.md#oq-24)). A scalar offset and
   a dimensionless dispersion scale perturb **the axis the kernel evaluates the spectrum at**, one
@@ -136,9 +135,9 @@ P(λ) = Σ_q w_q · spectrum(p_q, probe_q, collection_q, λ)
   response belongs on the detector's pixel axis, not on a perturbed evaluation point. The probe's
   own wavelength is never touched.
 
-**Both quadrature rules use an odd node count** (`1, 3, 5, 7`) so the nominal (unsmeared) value
-is always one of the nodes, and both normalize their weights to sum to one at construction, so
-`nodes = 1` is the identity to round-off for either rule.
+**The Gauss–Legendre rule uses an odd node count** (`1, 3, 5, 7`) so the nominal (unsmeared) value
+is always one of the nodes, and its weights are normalized to sum to one at construction, so
+`nodes = 1` is the identity to round-off.
 
 ## 4. Linearity
 
@@ -149,10 +148,10 @@ this effect be pushed through as a fixed linear operator?*
 |---|---|---|
 | `SpectralIRF`, `TemporalIRF`, `Sensitivity` | `true` | each is a fixed matrix or scalar multiplication of the streak |
 | `ConstantBackground`, `PolynomialBackground`, `ImageBackground` | `false` | **affine**, not linear: `effect(aP+bQ) - a·effect(P) - b·effect(Q) = (1-a-b)·B`, tested directly (EF15, BG4) |
-| `KSmearing`, `TabulatedKSmearing`, `GradientSmearing`, `WavelengthCalibration`, `PixelIntegration` | `false` | these act on the **plasma** or the **evaluation axis**, not the streak — `effect(aP+bQ) = a·effect(P)+b·effect(Q)` is not even a meaningful statement about them, since they change what is evaluated rather than post-processing a value that already exists |
+| `KSmearing`, `TabulatedKSmearing`, `WavelengthCalibration`, `PixelIntegration` | `false` | these act on the **plasma** or the **evaluation axis**, not the streak — `effect(aP+bQ) = a·effect(P)+b·effect(Q)` is not even a meaningful statement about them, since they change what is evaluated rather than post-processing a value that already exists |
 
 Every effect with `islinear(e) == true` satisfies the linear identity to round-off (EF14); every
-background satisfies the affine identity instead (EF15, BG4); the three kernel effects have
+background satisfies the affine identity instead (EF15, BG4); the kernel effects have
 `stage(e) == :kernel` and `islinear(e) == false` by definition.
 
 ## 5. The noise model
@@ -288,7 +287,7 @@ convolution allows.
 
 **Where it sits.** It is an in-kernel effect (`stage = :kernel`, `_chain_order = 1`), at most one per
 chain, with no fittable parameter, and `Experiment` always sorts it **after** every other in-kernel
-effect (`_kernel_rank`), so that every node of `KSmearing` and `GradientSmearing` is sub-sampled and
+effect (`_kernel_rank`), so that every node of `KSmearing` and `TabulatedKSmearing` is sub-sampled and
 the axis it sub-samples is `WavelengthCalibration`'s perturbed one, with that axis's own spacing
 `(1 + dispersion_scale) · Δ`. The kernel folds it with its own method of `_accumulate!`
 (`src/instrument/measure.jl`), the same samples, weights and order as `samples(::PixelIntegration)`
@@ -329,7 +328,7 @@ resonance in the channel's window:
 - **When it warns.** A width below `RESONANCE_WIDTH_WARN = 1.0` pixel, in a channel whose count is
   below the recommended one; one warning naming each channel's bins, widths and the key to refit
   with, `pixel_integration = { subsamples = N }`; silent otherwise. It changes nothing.
-- **What it ignores.** The in-kernel effects: every `KSmearing` or `GradientSmearing` node's line is
+- **What it ignores.** The in-kernel effects: every `KSmearing` or `TabulatedKSmearing` node's line is
   as narrow as the unsmeared one and is sampled the same way, and the calibration's offset moves a
   line, not its width.
 - **What one pixel leaves.** A line just over a pixel wide is silent, yet the pixel-centre model

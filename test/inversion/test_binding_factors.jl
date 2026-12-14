@@ -307,10 +307,10 @@ end
 end
 
 # ------------------------------------------------------------------------------------------
-# BF9: gradient_smearing.width still refuses
+# BF9: the removed gradient_smearing key is refused, with a variable in it as without
 # ------------------------------------------------------------------------------------------
 
-@testset "BF9: gradient_smearing.width still refuses" begin
+@testset "BF9: the removed gradient_smearing key is refused" begin
     mktempdir() do dir
         datafile = joinpath(dir, "data.jld2")
         _bf_write_streak(datafile)
@@ -318,6 +318,7 @@ end
         write(deckpath, _bf_deck(datafile,
             "gradient_smearing = { leaf = \"plasma.electrons.e.T_eV\", width = \"x\" }",
             "x = { bounds = [0.0, 1.0], init = 0.5 }"))
-        @test_throws "its conversion factor is the smeared leaf's own" read_deck(deckpath)
+        @test_throws "\"instrument.gradient_smearing\" was removed; give a spread of plasma values across the " *
+                     "scattering volume in [fit.volume_gradient]" read_deck(deckpath)
     end
 end

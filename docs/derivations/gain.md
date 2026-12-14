@@ -211,15 +211,14 @@ Turnbull's Eq. 7 integrates the gain over the scattering volume assuming a **uni
 along the beam. He states the limitation himself: gain "complicates the analysis of situations
 in which gradients cannot be neglected. The Stokes feature, which sees positive gain,
 preferentially samples the back of the Thomson-scattering volume." So `gain = :convective`
-together with `GradientSmearing` is **not** strictly self-consistent — the two effects describe
-the same scattering volume with different weightings, the gain implicitly favouring the far side
-of the volume along the beam while `GradientSmearing`'s Gauss–Hermite quadrature weights the
-whole volume symmetrically. This package allows the combination and documents the
+together with a `VolumeGradient` (`volume_gradient.md`) is **not** strictly self-consistent — the two
+describe the same scattering volume with different weightings, the gain implicitly favouring the far
+side of the volume along the beam while the gradient's equally weighted samples are symmetric about
+the middle of the volume. This package allows the combination and documents the
 inconsistency; it does not attempt to correct it. **Steady state is also assumed**: SRS grows in
 under a picosecond and SBS in a few picoseconds, both far shorter than a streak bin (tens of
 picoseconds), and absolute instability (as opposed to the convective gain modelled here) is
-assumed absent. The same holds beside a `VolumeGradient` (`volume_gradient.md`), which also weights the
-volume symmetrically.
+assumed absent.
 
 ## 8. The gain in the fit path
 
@@ -241,7 +240,7 @@ node's angle, and `_convective_gain` reads that `Collection`'s θ, so each node 
 sum of the per-node spectra, each with its own `g`, and not a smeared spectrum times one gain. The
 gain is a function of the plasma, so its derivative reaches the Jacobian through the same dual pass;
 it still has no parameter of its own to fit. Section 7's caveat stands with the gain in a fit: beside
-`GradientSmearing`, the two weightings of the scattering volume are not reconciled.
+a `VolumeGradient`, the two weightings of the scattering volume are not reconciled.
 
 **Its size on the Phase 4.H fixture** (shot 116349's probe: 263.25 nm, 5.55 × 10¹⁴ W/cm², 100 µm, ψ =
 26°; θ = 60.01°; four bins of the two-channel example's plasma; Level 2, 2026-10-05): the gain moves

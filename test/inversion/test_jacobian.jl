@@ -39,7 +39,8 @@ function _jt_p2_pspec(expt::Experiment)
 end
 
 # P3 (D46): four bins, eight wavelengths, every effect on. A SuperGaussian(2.5) electron
-# species and two ion species; KSmearing/GradientSmearing/WavelengthCalibration in the kernel; a
+# species and two ion species; an absolute spread of T_e across the volume (50 eV, three samples);
+# KSmearing/WavelengthCalibration in the kernel; a
 # GaussianKernel SpectralIRF, a deliberately asymmetric TabulatedKernel TemporalIRF, a
 # Sensitivity with a three-point response curve, and a RationalBackground. Fitted: one trace
 # variable (T_e), one scalar plasma variable (f_D), one kernel global (KSmearing's half_angle),
@@ -58,20 +59,21 @@ end
 const _JT_P3_LAMBDA_NM = collect(range(262.9, 263.6; length=8))
 
 function _jt_p3_expt()
-    trace = PlasmaTrace(_jt_p3_template(); t_ns=[0.0, 1.0, 2.0, 3.0])
+    trace = PlasmaTrace(_jt_p3_template(); t_ns=[0.0, 1.0, 2.0, 3.0],
+        leaves=["volume_gradient.absolute.electrons.e.T_eV" => fill(50.0, 4)])
     probe = ProbeBeam(lambda_probe_nm=263.25)
     collection = Collection(theta_deg=60.0, k_model=:exact)
     lambda_m = _JT_P3_LAMBDA_NM .* 1e-9
     effects = (
         KSmearing(half_angle_deg=2.0, nodes=3),
-        GradientSmearing(_jt_p3_template(); leaf="electrons.e.T_eV", width=30.0, nodes=3),
         WavelengthCalibration(lambda_offset_nm=0.02),
         SpectralIRF(fwhm_nm=0.08),
         TemporalIRF(TabulatedKernel((-1, 0, 2), (0.2, 0.5, 0.3))),
         Sensitivity(scale=1.0e-6, lambda_nm=[262.0, 263.25, 264.5], response=[0.8, 1.0, 0.9]),
         RationalBackground(numerator=(20.0, 2.0), denominator=(0.3,)),
     )
-    return Experiment(trace=trace, probe=probe, collection=collection, lambda_m=lambda_m, effects=effects)
+    return Experiment(trace=trace, probe=probe, collection=collection, lambda_m=lambda_m, effects=effects,
+        volume_gradient=VolumeGradient(trace; samples=3))
 end
 
 function _jt_p3_pspec(expt::Experiment)
@@ -102,10 +104,13 @@ function _jt_p3_pspec(expt::Experiment)
 end
 
 # A rebuilt experiment/pspec pair wired the way unflatten requires: expt built from pspec's own
-# (rebuilt) trace, exactly test_residuals.jl's _rs_working (D12's precondition).
+# (rebuilt) trace, exactly test_residuals.jl's _rs_working (D12's precondition). A volume gradient
+# is built from that trace too, with the experiment's own sample count.
 function _jt_working(expt::Experiment, pspec::ParameterSpec)
+    gradient = expt.volume_gradient === nothing ? nothing :
+               VolumeGradient(pspec.trace; samples=expt.volume_gradient.samples)
     return Experiment(; trace=pspec.trace, probe=expt.probe, collection=expt.collection,
-        lambda_m=expt.lambda, effects=expt.effects, prefactor=expt.prefactor)
+        lambda_m=expt.lambda, effects=expt.effects, prefactor=expt.prefactor, volume_gradient=gradient)
 end
 
 function _jt_data(working::Experiment, pspec::ParameterSpec, theta::AbstractVector; mask=nothing)
@@ -544,8 +549,9 @@ end
 
 # ------------------------------------------------------------------------------------------
 # The KB fixture ("kernel binding", D25, chunk 4): four bins, sixteen wavelengths, every
-# kernel-stage effect (KSmearing, GradientSmearing, WavelengthCalibration) with a fittable
-# parameter, plus SpectralIRF and Sensitivity. A Maxwellian electron, deliberately (D25): a
+# kernel-stage effect (KSmearing, WavelengthCalibration) with a fittable parameter, an absolute
+# spread of T_e across the volume (three samples) whose half-range is fitted, plus SpectralIRF and
+# Sensitivity. A Maxwellian electron, deliberately (D25): a
 # super-Gaussian template allocates one Plasma per bin under 5.2's own recorded exception (A33,
 # GA5), and JT16 would then measure that, not the rebuild.
 # ------------------------------------------------------------------------------------------
@@ -559,29 +565,30 @@ end
 const _JT_KB_LAMBDA_NM = collect(range(262.9, 263.6; length=16))
 
 function _jt_kb_expt()
-    trace = PlasmaTrace(_jt_kb_template(); t_ns=[0.0, 1.0, 2.0, 3.0])
+    trace = PlasmaTrace(_jt_kb_template(); t_ns=[0.0, 1.0, 2.0, 3.0],
+        leaves=["volume_gradient.absolute.electrons.e.T_eV" => fill(50.0, 4)])
     probe = ProbeBeam(lambda_probe_nm=263.25)
     collection = Collection(theta_deg=60.0, k_model=:exact)
     lambda_m = _JT_KB_LAMBDA_NM .* 1e-9
     effects = (
         KSmearing(half_angle_deg=2.0, nodes=3),
-        GradientSmearing(_jt_kb_template(); leaf="electrons.e.T_eV", width=30.0, nodes=3),
         WavelengthCalibration(lambda_offset_nm=0.02, dispersion_scale=0.001),
         SpectralIRF(fwhm_nm=0.08),
         Sensitivity(scale=1.0e-6),
     )
-    return Experiment(trace=trace, probe=probe, collection=collection, lambda_m=lambda_m, effects=effects)
+    return Experiment(trace=trace, probe=probe, collection=collection, lambda_m=lambda_m, effects=effects,
+        volume_gradient=VolumeGradient(trace; samples=3))
 end
 
-# JT16: half, gw, dlam, eps all bound in the two-element (hand-built, factor 1.0, SI) form.
+# JT16: half, dlam, eps bound in the two-element (hand-built, factor 1.0, SI) form; gw, the spread's
+# half-range, by its leaf key, in eV.
 function _jt_kb_pspec16(expt::Experiment)
     ksmearing_idx = findfirst(e -> e isa KSmearing, expt.effects)
-    gradsmear_idx = findfirst(e -> e isa GradientSmearing, expt.effects)
     calib_idx = findfirst(e -> e isa WavelengthCalibration, expt.effects)
 
     v_TD = FittedVariable("T_D"; bounds=(50.0, 800.0), init=200.0, time_varying=true)
     v_half = FittedVariable("half"; bounds=(0.001, 0.2), init=2 * pi / 180)
-    v_gw = FittedVariable("gw"; bounds=(1.0 * EV, 100.0 * EV), init=30.0 * EV)
+    v_gw = FittedVariable("gw"; bounds=(1.0, 150.0), init=50.0)
     v_dlam = FittedVariable("dlam"; bounds=(-0.2e-9, 0.2e-9), init=0.02e-9)
     v_eps = FittedVariable("eps"; bounds=(-0.01, 0.01), init=0.001)
 
@@ -589,7 +596,7 @@ function _jt_kb_pspec16(expt::Experiment)
         variables=[v_TD, v_half, v_gw, v_dlam, v_eps],
         bindings=["T_D" => "ions.D.T_eV",
             "half" => (ksmearing_idx, :half_angle),
-            "gw" => (gradsmear_idx, :width),
+            "gw" => "volume_gradient.absolute.electrons.e.T_eV",
             "dlam" => (calib_idx, :offset),
             "eps" => (calib_idx, :dispersion_scale)])
 end
@@ -598,13 +605,12 @@ end
 # form; eps stays two-element.
 function _jt_kb_pspec17(expt::Experiment)
     ksmearing_idx = findfirst(e -> e isa KSmearing, expt.effects)
-    gradsmear_idx = findfirst(e -> e isa GradientSmearing, expt.effects)
     calib_idx = findfirst(e -> e isa WavelengthCalibration, expt.effects)
     spectral_idx = findfirst(e -> e isa SpectralIRF, expt.effects)
 
     v_TD = FittedVariable("T_D"; bounds=(50.0, 800.0), init=200.0, time_varying=true)
     v_half = FittedVariable("half"; bounds=(0.001, 0.2), init=2 * pi / 180)
-    v_gw = FittedVariable("gw"; bounds=(1.0 * EV, 100.0 * EV), init=30.0 * EV)
+    v_gw = FittedVariable("gw"; bounds=(1.0, 150.0), init=50.0)
     v_dlam = FittedVariable("dlam"; bounds=(-0.2, 0.2), init=0.02)
     v_eps = FittedVariable("eps"; bounds=(-0.01, 0.01), init=0.001)
     v_sig = FittedVariable("sig"; bounds=(0.02, 0.5), init=0.08)
@@ -613,7 +619,7 @@ function _jt_kb_pspec17(expt::Experiment)
         variables=[v_TD, v_half, v_gw, v_dlam, v_eps, v_sig],
         bindings=["T_D" => "ions.D.T_eV",
             "half" => (ksmearing_idx, :half_angle),
-            "gw" => (gradsmear_idx, :width),
+            "gw" => "volume_gradient.absolute.electrons.e.T_eV",
             "dlam" => (calib_idx, :offset, 0, 1e-9, "lambda_offset_nm"),
             "eps" => (calib_idx, :dispersion_scale),
             "sig" => (spectral_idx, :sigma, 0, 1e-9 * TRUST._SIGMA_PER_FWHM, "fwhm_nm")])
@@ -661,7 +667,7 @@ end
         affects_P && push!(kernel_global_var, i)
     end
     G = length(kernel_global_var)
-    @test G == 4   # half, gw, dlam, eps -- every kernel-stage parameter (T_D is time-varying)
+    @test G == 4   # half, gw, dlam, eps -- every kernel-stage parameter and the spread (T_D is time-varying)
     kernel_global_idx = [pspec.offsets[i] for i in kernel_global_var]
     kernel_global_of_var = zeros(Int, nvar)
     for (gk, i) in enumerate(kernel_global_var)
@@ -679,7 +685,7 @@ end
 
     _jb!() = _jacobian_bin!(block, kernel_globals, 1, work_trace, vals, col_cache, pspec, nvar, G,
         kernel_global_idx, kernel_global_of_var, kernel_effects0, kernel_bindings,
-        probe0, collection0, lambda0, prefactor_flag, theta)
+        probe0, collection0, lambda0, prefactor_flag, theta, expt.gain, expt.volume_gradient)
     _jb!()   # warm
     bytes = @allocated _jb!()
     @test bytes == 0

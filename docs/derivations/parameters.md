@@ -183,9 +183,8 @@ forms, `(idx, field)`/`(idx, field, element)`): only the deck path and a target 
 five-element form, `(idx, field, element, factor, unit_key)`, carry a non-trivial factor. The
 one-conversion-factor rule above therefore covers an effect binding exactly as it covers a leaf
 one — a variable bound to `electrons.e.T_eV` and to `spectral_irf.fwhm_nm` is refused, naming both
-keys, even though only one of them is a plasma leaf. **`gradient_smearing.width` is the one instrument key
-that still refuses a variable reference**: its factor is the smeared leaf's own
-(`_leaf_si_path(e.leaf)[2]`), not a constant of the key, so it cannot live in a static table.
+keys, even though only one of them is a plasma leaf. Every numeric instrument key that is fittable
+takes a variable reference.
 
 **Two variables may never write one leaf**, but one variable may write many leaves (the
 one-conversion-factor rule above is what keeps that meaningful). A leaf the trace does not already
@@ -205,7 +204,7 @@ floor; every value a fitted variable takes lies strictly inside its bounds, so t
 the charge below 1 at some bin gives the ion a density above its fraction of `n_e` (and an infinite one
 at 0) without an error, and the deck that writes such a dependent answers for it. An electron's charge
 (`-1` by definition) and every `mass` are not leaves, each refused with its own message;
-`GradientSmearing` refuses a charge leaf (spec D14).
+the trace refuses a spread of a charge across the volume (spec D14).
 
 ## 4. Theta's layout and the index map
 

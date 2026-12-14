@@ -10,7 +10,7 @@ using JLD2: jldopen
 # 4.J spec D12): ion's real charge and its floor, today's model bitwise, the guarded division by a
 # charge, the identity with the C4/C6 pair and its contrast at the number average, the trace layout
 # trust-trace-2, the deck's real literal. Step 4.J.2, CZ9 to CZ13 (spec D18): the leaf, a trace whose
-# charge differs per bin, _with_leaf and GradientSmearing, the binding and its floor, the deck's
+# charge differs per bin, _with_leaf and a spread's refusal, the binding and its floor, the deck's
 # charge = "ZC". The derivative and the recovery are in test/slow/test_charge.jl.
 
 include(joinpath(@__DIR__, "..", "fixtures", "charge_fixture.jl"))
@@ -260,10 +260,10 @@ const _CZ_ZS = [4.2, 4.6, 5.1, 5.6]
 end
 
 # ------------------------------------------------------------------------------------------
-# CZ11: _with_leaf serves a charge; GradientSmearing refuses one (spec D14)
+# CZ11: _with_leaf serves a charge; a spread across the volume refuses one (spec D14)
 # ------------------------------------------------------------------------------------------
 
-@testset "CZ11: _with_leaf on a charge, and GradientSmearing's refusal" begin
+@testset "CZ11: _with_leaf on a charge, and the spread's refusal" begin
     p = _cz_single(5.0, 0.7)
     ref = _resolve_leaf(p, LeafPath("ions.C.charge"))
     q = _with_leaf(p, ref, 4.5)
@@ -271,7 +271,8 @@ end
     @test q.ions["C"].n === p.ions["C"].fraction * p.n_e / 4.5
     @test q.ions["C"].T === p.ions["C"].T
     @test q.ions["D"].n === p.ions["D"].n
-    @test_throws "GradientSmearing: a charge cannot be gradient-smeared" GradientSmearing(p; leaf="ions.C.charge", width=0.1)
+    @test_throws "a charge cannot be spread" PlasmaTrace(p; t_ns=[0.0],
+        leaves=["volume_gradient.absolute.ions.C.charge" => [0.1]])
 end
 
 # ------------------------------------------------------------------------------------------

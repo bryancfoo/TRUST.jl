@@ -65,7 +65,7 @@ deck's fit when the bounds allow it and after the fit when the result is there (
 - A model with one spread alone is even in it, so its derivative with respect to that spread vanishes at zero.
 - A line that the spread moves linearly, by `D` to each side of its place, keeps its integral and its centroid and gains
   `D² (1 - 1/n²)/3` in variance.
-- A half-range of `√3 σ` has the variance of a normal distribution of width `σ`, which is what `GradientSmearing` samples.
+- A half-range of `√3 σ` has the variance of a normal distribution of width `σ`.
 
 ## 4. The quadrature
 
@@ -121,6 +121,10 @@ the trace the rows and `Experiment` a `VolumeGradient(trace)`.
 4. **It may be weakly determined** (Section 5).
 5. **With `enabled = false`, set `vary = false` on a variable only the table uses**: nothing else depends on it, and the
    fit's minimum check then says it cannot be computed.
+
+**From `gradient_smearing`.** The key is gone, and a deck that gives it is refused. A width `σ` on a temperature or a flow
+becomes an absolute spread of `√3 σ`, and a logarithmic width `σ` on the density a relative one of about `√3 σ`, for `σ`
+well below 0.5. The two have equal variance and not equal shape, so a fit's numbers move a little.
 
 ## 7. What the model leaves out
 

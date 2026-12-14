@@ -1,6 +1,6 @@
-# AbstractInstrumentEffect and its concrete effects: the three in-kernel effects (KSmearing,
-# GradientSmearing, WavelengthCalibration), the two post-kernel IRF convolutions and Sensitivity,
-# and the convolution-matrix builder they and the noise model's point spread share.
+# AbstractInstrumentEffect and its concrete effects: the four in-kernel effects (KSmearing,
+# TabulatedKSmearing, WavelengthCalibration, PixelIntegration), the two post-kernel IRF convolutions
+# and Sensitivity, and the convolution-matrix builder they and the noise model's point spread share.
 # docs/derivations/instrument.md; conventions.md Section 4; spec D9-D13.
 
 using Printf: @printf
@@ -31,8 +31,8 @@ function stage end
     islinear(effect::AbstractInstrumentEffect) -> Bool
 
 `true` only when `effect`'s action on the streak is a fixed linear operator
-(`effect(aP+bQ) = a·effect(P) + b·effect(Q)` to round-off): the two IRFs and `Sensitivity`. The three
-`:kernel` effects act on the plasma, not the streak, so linearity is not even a meaningful
+(`effect(aP+bQ) = a·effect(P) + b·effect(Q)` to round-off): the two IRFs and `Sensitivity`. The
+`:kernel` effects change what is evaluated, not the streak, so linearity is not even a meaningful
 question for them, and `islinear` is `false`; the backgrounds are affine, not linear, and are
 also `false`. `islinear` answers exactly the question Step 3.2 asks: may this effect be pushed
 through the Jacobian as a fixed operator?
@@ -58,8 +58,8 @@ function _chain_order end
 The effect's uniqueness class: `:none` for an effect any number of which may appear in a chain,
 or a per-type Symbol for one of which `Experiment` allows at most one
 (`_check_unique_chain_classes`). Unlike `_chain_order`, which is keyed on the chain's numeric
-position and cannot tell apart the three different classes that share position 1
-(`KSmearing`, `GradientSmearing`, `WavelengthCalibration`), this is a trait with one method per
+position and cannot tell apart the types that share position 1 (`KSmearing`,
+`TabulatedKSmearing`, `WavelengthCalibration`, `PixelIntegration`), this is a trait with one method per
 type — not `isa` branching (`conventions.md` Section 4) — so a kernel-stage effect can be made
 unique-per-chain without the position number being asked to mean two things.
 
@@ -72,10 +72,10 @@ _chain_class(::AbstractInstrumentEffect) = :none
             lambda::AbstractVector) -> NTuple
 
 For a `:kernel` effect: the weighted list of `(weight, plasma, probe, collection, lambda)` samples
-the per-bin kernel folds over; each in-kernel effect rebuilds only the one of `plasma`, `probe`,
-`collection` or `lambda` it modifies (`KSmearing` a `Collection`, `GradientSmearing` a `Plasma`,
-`WavelengthCalibration` the wavelength axis), passing the other three through unchanged, as the
-same objects. Spec D9, D10, D40; the fifth element (the evaluation axis) added at Step 4.A.1a
+the per-bin kernel folds over; each in-kernel effect rebuilds only the one of `collection` or
+`lambda` it modifies (`KSmearing` and `TabulatedKSmearing` a `Collection`, `WavelengthCalibration`
+and `PixelIntegration` the wavelength axis), passing the other three of the four through unchanged,
+as the same objects. Spec D9, D10, D40; the fifth element (the evaluation axis) added at Step 4.A.1a
 (spec D4, 2026-09-22).
 """
 function samples end
@@ -111,8 +111,8 @@ function _check_nodes(nodes::Integer)
     return nodes
 end
 
-# --- D11: the Gauss-Legendre and Gauss-Hermite node/weight tables, computed by Golub-Welsch
-# and checked (sum(w) == 1, sum(w*xi^2) == 1/3 or 1/2) to better than 1.3e-15 (Level 2,
+# --- D11: the Gauss-Legendre node/weight tables, computed by Golub-Welsch
+# and checked (sum(w) == 1, sum(w*xi^2) == 1/3) to better than 1.3e-15 (Level 2,
 # 2026-09-09). Node order is increasing in xi, negative first, so the fold's summation order is
 # fixed and reproducible bit for bit.
 
@@ -130,35 +130,15 @@ const GAUSS_LEGENDRE_WEIGHTS = (
     n7=(0.0647424830844348, 0.1398526957446383, 0.1909150252525595, 0.2089795918367347,
         0.1909150252525595, 0.1398526957446383, 0.0647424830844348),
 )
-const GAUSS_HERMITE_NODES = (
-    n1=(0.0,),
-    n3=(-1.2247448713915890, 0.0, 1.2247448713915890),
-    n5=(-2.0201828704560856, -0.9585724646138185, 0.0, 0.9585724646138185, 2.0201828704560856),
-    n7=(-2.6519613568352334, -1.6735516287674714, -0.8162878828589647, 0.0,
-        0.8162878828589647, 1.6735516287674714, 2.6519613568352334),
-)
-const GAUSS_HERMITE_WEIGHTS = (
-    n1=(1.0,),
-    n3=(0.1666666666666667, 0.6666666666666666, 0.1666666666666667),
-    n5=(0.0112574113277207, 0.2220759220056127, 0.5333333333333333, 0.2220759220056127, 0.0112574113277207),
-    n7=(0.0005482688559722, 0.0307571239675864, 0.2401231786050128, 0.4571428571428571,
-        0.2401231786050128, 0.0307571239675864, 0.0005482688559722),
-)
-
-# D25 (chunk 4, 2026-09-23): Val-dispatched, so reconstruct(::KSmearing{NQ})/reconstruct(::
-# GradientSmearing{NQ}) infer a concrete offsets/weights type under a dual instead of Tuple{Any,
-# Any} -- the Integer form's runtime `if` over four NTuple lengths was invisible in Float64 (a
+# D25 (chunk 4, 2026-09-23): Val-dispatched, so reconstruct(::KSmearing{NQ}) infers a concrete
+# offsets/weights type under a dual instead of Tuple{Any, Any} -- the Integer form's runtime `if`
+# over four NTuple lengths was invisible in Float64 (a
 # reconstruct called alone with constant arguments reads 0 B, constant propagation rescues it) but
 # made the per-bin dual pass dispatch dynamically once a kernel-stage effect is bound (JT16).
 _gauss_legendre(::Val{1}) = (GAUSS_LEGENDRE_NODES.n1, GAUSS_LEGENDRE_WEIGHTS.n1)
 _gauss_legendre(::Val{3}) = (GAUSS_LEGENDRE_NODES.n3, GAUSS_LEGENDRE_WEIGHTS.n3)
 _gauss_legendre(::Val{5}) = (GAUSS_LEGENDRE_NODES.n5, GAUSS_LEGENDRE_WEIGHTS.n5)
 _gauss_legendre(::Val{7}) = (GAUSS_LEGENDRE_NODES.n7, GAUSS_LEGENDRE_WEIGHTS.n7)
-
-_gauss_hermite(::Val{1}) = (GAUSS_HERMITE_NODES.n1, GAUSS_HERMITE_WEIGHTS.n1)
-_gauss_hermite(::Val{3}) = (GAUSS_HERMITE_NODES.n3, GAUSS_HERMITE_WEIGHTS.n3)
-_gauss_hermite(::Val{5}) = (GAUSS_HERMITE_NODES.n5, GAUSS_HERMITE_WEIGHTS.n5)
-_gauss_hermite(::Val{7}) = (GAUSS_HERMITE_NODES.n7, GAUSS_HERMITE_WEIGHTS.n7)
 
 function _legendre_offsets_weights(half_angle::Real, nodes::Integer)
     _check_nodes(nodes)
@@ -173,21 +153,7 @@ function _legendre_offsets_weights(half_angle::Real, v::Val{N}) where {N}
     return offsets, weights
 end
 
-function _hermite_offsets_weights(width::Real, nodes::Integer)
-    _check_nodes(nodes)
-    return _hermite_offsets_weights(width, Val(nodes))
-end
-function _hermite_offsets_weights(width::Real, v::Val{N}) where {N}
-    xi, w = _gauss_hermite(v)
-    FT = float(typeof(width))
-    sqrt2 = sqrt(FT(2))
-    offsets = ntuple(q -> FT(width) * sqrt2 * FT(xi[q]), Val(N))
-    wsum = FT(sum(w))
-    weights = ntuple(q -> FT(w[q]) / wsum, Val(N))
-    return offsets, weights
-end
-
-# --- D10: the three in-kernel effects ---
+# --- D10: the in-kernel effects ---
 
 """
     KSmearing{NQ,FT<:Real} <: AbstractInstrumentEffect
@@ -350,93 +316,6 @@ function samples(e::TabulatedKSmearing{NQ,FTe}, p::Plasma, probe::ProbeBeam, col
 end
 
 """
-    GradientSmearing{NQ,FT<:Real} <: AbstractInstrumentEffect
-
-A weighted average of the ideal spectrum over a normal distribution of one plasma leaf inside
-the scattering volume: additive for a species' `T` or `u` (`x_q = x + width·√2·ξ_q`), or
-multiplicative for `n_e` (`x_q = x·exp(width·√2·ξ_q)`, so the density stays positive for any
-width), on Gauss-Hermite nodes `ξ_q`, weights normalized to sum to one.
-
-Built with `GradientSmearing(template::Plasma; leaf::AbstractString, width::Real, nodes::Integer
-= 5)`; `leaf` is a **boundary key** (`"electrons.e.T_eV"`, `"ions.D.u_kms"`, or the bare SI path
-`"electrons.e.T"`), resolved through `_leaf_si_path` exactly as `PlasmaTrace`'s `leaves` are, and
-`width` is in that key's own unit (eV for `T_eV`, km/s for `u_kms`, joules for a bare `T`) —
-**corrected 2026-09-11, item A17**: `leaf` previously had to be an SI path and `width` had to be
-SI (joules), the one public keyword in Phase 2 carrying a temperature in a unit no other keyword
-uses. The density is the one exception: `leaf = "n_e"` (never `"n_e_cm3"`/`"n_e_m3"`, refused
-loudly) takes a **dimensionless** (log) `width`, since it is the σ of the multiplicative
-lognormal offset below, not a unit-bearing quantity. `fraction`, an ion's `charge` and a shape
-parameter are refused (offsetting a fraction breaks the sum-to-one closure with no repair, additive
-nodes on a charge could carry it below its floor of 1 (Phase 4.J spec D14), and a shape parameter's
-`reconstruct` per sample per bin is a cost this phase does not pay).
-
-Spec D10, D11, D28, A17.
-"""
-struct GradientSmearing{NQ,FT<:Real} <: AbstractInstrumentEffect
-    ref::LeafRef
-    path::LeafPath
-    width::FT
-    logarithmic::Bool
-    offsets::NTuple{NQ,FT}
-    weights::NTuple{NQ,FT}
-end
-
-function GradientSmearing(template::Plasma; leaf::AbstractString, width::Real, nodes::Integer=5)
-    if leaf in ("n_e_cm3", "n_e_m3")
-        throw(ArgumentError(
-            "GradientSmearing: smear the density as \"n_e\" with a dimensionless (log) width, not \"$leaf\""))
-    end
-    (isfinite(width) && _primal_value(width) >= 0) || throw(ArgumentError(
-        "GradientSmearing: width must be finite and non-negative; got $width"))
-    _check_nodes(nodes)
-    si_path, factor = _leaf_si_path(leaf)
-    path = LeafPath(si_path)
-    ref = _resolve_leaf(template, path)
-    ref.field === :fraction && throw(ArgumentError(
-        "GradientSmearing: a fraction cannot be gradient-smeared"))
-    ref.field === :charge && throw(ArgumentError(
-        "GradientSmearing: a charge cannot be gradient-smeared"))
-    ref.shape && throw(ArgumentError(
-        "GradientSmearing: a shape parameter cannot be gradient-smeared"))
-    logarithmic = ref.set === :n_e
-    width_si = width * factor
-    offsets, weights = _hermite_offsets_weights(width_si, nodes)
-    FT = eltype(offsets)
-    return GradientSmearing{length(offsets),FT}(ref, path, FT(width_si), logarithmic, offsets, weights)
-end
-
-stage(::GradientSmearing) = :kernel
-_chain_order(::GradientSmearing) = 1
-islinear(::GradientSmearing) = false
-parameters(e::GradientSmearing) = (width=e.width,)
-
-function reconstruct(e::GradientSmearing{NQ}, values::NamedTuple) where {NQ}
-    width = values.width
-    (isfinite(width) && _primal_value(width) >= 0) || throw(ArgumentError(
-        "GradientSmearing: width must be finite and non-negative; got $width"))
-    offsets, weights = _hermite_offsets_weights(width, Val(NQ))
-    FT = eltype(offsets)
-    return GradientSmearing{NQ,FT}(e.ref, e.path, FT(width), e.logarithmic, offsets, weights)
-end
-
-_offset_value(e::GradientSmearing, x, q) = e.logarithmic ? x * exp(e.offsets[q]) : x + e.offsets[q]
-
-"""
-    samples(e::GradientSmearing, p::Plasma, probe::ProbeBeam, collection::Collection, lambda::AbstractVector) -> NTuple
-
-One leaf of `p` offset per sample (`_with_leaf`, allocation-free by the same argument as
-`plasma(trace, j)`); the probe, the collection and the wavelength axis are untouched.
-
-Spec D10, D40, Pitfall 12.
-"""
-function samples(e::GradientSmearing{NQ}, p::Plasma, probe::ProbeBeam, collection::Collection,
-                  lambda::AbstractVector) where {NQ}
-    return ntuple(q -> (e.weights[q],
-            _with_leaf(p, e.ref, _offset_value(e, _leaf_value(p, e.ref), q)), probe, collection, lambda),
-        Val(NQ))
-end
-
-"""
     WavelengthCalibration{FT<:Real} <: AbstractInstrumentEffect
 
 A calibration of the **measured wavelength axis**, replacing the Phase 2/3 probe-wavelength-shift
@@ -463,7 +342,7 @@ The offset is **required** (no default), so that `WavelengthCalibration()` is a 
 than a silent identity; `dispersion_scale = 0.0` is the deliberate identity and needs no keyword.
 
 **Composes like every other order-1 effect** (D4): the order-1 effects in a chain are stably
-sorted, and each passes through what it does not modify (`KSmearing`/`GradientSmearing` the
+sorted, and each passes through what it does not modify (`KSmearing`/`TabulatedKSmearing` the
 wavelength axis, `WavelengthCalibration` the plasma, probe and collection), so the fold gives the
 same result whatever relative order the user declares them in.
 
@@ -575,7 +454,7 @@ is the pixel centre, exactly today's model: weight `1.0` and an offset of `0.0`.
 **The innermost in-kernel effect, always**: `Experiment` sorts it after every other effect of
 chain order 1 (`_kernel_rank`), so it receives the axis `WavelengthCalibration` has already
 perturbed and its `Δ_l` is that axis's own spacing, and every node of `KSmearing` and
-`GradientSmearing` is sub-sampled. At most one per chain (`_chain_class`). No fittable parameter.
+`TabulatedKSmearing` is sub-sampled. At most one per chain (`_chain_class`). No fittable parameter.
 The count is a field, not a type parameter, so every count shares one compiled kernel.
 
 Built with `PixelIntegration(; subsamples::Integer = 1)`; `subsamples` a positive integer.
@@ -1053,14 +932,6 @@ Base.show(io::IO, e::KSmearing) =
 Base.show(io::IO, e::TabulatedKSmearing) =
     @printf(io, "TabulatedKSmearing(%d nodes, %.2f to %.2f deg)", length(e.offsets),
         theta_from_si(first(e.offsets), :theta_deg), theta_from_si(last(e.offsets), :theta_deg))
-function Base.show(io::IO, e::GradientSmearing)
-    if e.logarithmic
-        @printf(io, "GradientSmearing(%s, %.3f (log), %d nodes)", string(e.path), e.width, length(e.offsets))
-    else
-        unit, factor = _leaf_display_unit(e.path)
-        @printf(io, "GradientSmearing(%s, %.1f %s, %d nodes)", string(e.path), e.width / factor, unit, length(e.offsets))
-    end
-end
 Base.show(io::IO, e::WavelengthCalibration) =
     @printf(io, "WavelengthCalibration(%+.3f nm, dispersion_scale = %.3e)",
         lambda_from_si(e.offset, :lambda_nm), e.dispersion_scale)

@@ -2,11 +2,12 @@ using Test
 using TRUST
 using TRUST: _resolve_leaf, _leaf_value, _with_leaf, LeafRef, _sigma_from_fwhm, _fwhm_from_sigma,
     _convolution_matrix, GAUSS_LEGENDRE_NODES, GAUSS_LEGENDRE_WEIGHTS,
-    GAUSS_HERMITE_NODES, GAUSS_HERMITE_WEIGHTS, _bin_kernel!, _make_cache, _streak_eltype
+    _bin_kernel!, _make_cache, _streak_eltype
 import ForwardDiff
 using Random
 
 include(joinpath(@__DIR__, "..", "fixtures", "rf1_reference.jl"))
+include(joinpath(@__DIR__, "..", "fixtures", "leaf_offsets_fixture.jl"))
 
 # TR's reference plasma (test/plasma/test_trace.jl / the D22 template).
 _ef_plasma(; f_electron=Maxwellian()) = Plasma(
@@ -52,7 +53,7 @@ end
     for n in (1, 3, 5, 7)
         key = Symbol("n$n")
         xiL, wL = getfield(GAUSS_LEGENDRE_NODES, key), getfield(GAUSS_LEGENDRE_WEIGHTS, key)
-        xiH, wH = getfield(GAUSS_HERMITE_NODES, key), getfield(GAUSS_HERMITE_WEIGHTS, key)
+        xiH, wH = getfield(_LO_HERMITE_NODES, key), getfield(_LO_HERMITE_WEIGHTS, key)
         mid = (n + 1) ÷ 2
         @test xiL[mid] == 0.0
         @test xiH[mid] == 0.0
@@ -123,18 +124,23 @@ end
     @test isapprox(sum(P * transpose(Kt)), sum(P); rtol=1e-14)
 end
 
-@testset "EF8: a zero-width GradientSmearing is the identity" begin
+# A one-bin trace with one spread across the volume: the returned function gives the offset plasma at
+# the volume's coordinate s.
+function _ef_spread(template, key, d; samples)
+    trace = PlasmaTrace(template; t_ns=[0.0], leaves=[key => [d]])
+    g = VolumeGradient(trace; samples=samples)
+    p, values = plasma(trace, 1), trace.values
+    return s -> TRUST._spread_plasma(p, values, 1, s, g.refs, g.rows, g.relative, g.floors)
+end
+
+@testset "EF8: a zero spread is the identity" begin
     template = _ef_plasma()
-    probe = _ef_probe(); collection = _ef_collection()
-    e1 = GradientSmearing(template; leaf="electrons.e.T", width=0.0, nodes=5)
-    for (w, p2, probe2, collection2, lambda2) in samples(e1, template, probe, collection, _EF_LAMBDA)
-        @test p2.electrons[1].T === template.electrons[1].T
-        @test probe2 === probe
-        @test collection2 === collection
-    end
-    e2 = GradientSmearing(template; leaf="n_e", width=0.0, nodes=5)
-    for (w, p2, probe2, collection2, lambda2) in samples(e2, template, probe, collection, _EF_LAMBDA)
-        @test p2.n_e === template.n_e
+    at_T = _ef_spread(template, "volume_gradient.absolute.electrons.e.T", 0.0; samples=5)
+    at_ne = _ef_spread(template, "volume_gradient.relative.n_e", 0.0; samples=5)
+    for q in 1:5
+        s = -1 + (2q - 1) / 5
+        @test at_T(s).electrons[1].T === template.electrons[1].T
+        @test at_ne(s).n_e === template.n_e
     end
 end
 
@@ -152,8 +158,8 @@ end
     _sk()
     @test (@allocated _sk()) == 0
 
-    eG = GradientSmearing(template; leaf="electrons.e.T", width=60.0 * EV, nodes=5)
-    _sg() = samples(eG, template, probe, collection, _EF_LAMBDA)
+    at = _ef_spread(template, "volume_gradient.absolute.electrons.e.T", 60.0 * EV; samples=5)
+    _sg() = at(0.4)
     _sg()
     @test (@allocated _sg()) == 0
 
@@ -178,9 +184,9 @@ end
     @test isapprox(ad, fd; rtol=1e-6, atol=1e-6 * abs(fd))
 
     function sum_with_width(x)
-        e = GradientSmearing(template; leaf="electrons.e.T", width=x, nodes=5)
-        trace = PlasmaTrace(template; t_ns=[0.0])
-        expt = Experiment(trace=trace, probe=probe, collection=collection, lambda_m=_EF_LAMBDA, effects=(e,))
+        trace = PlasmaTrace(template; t_ns=[0.0], leaves=["volume_gradient.absolute.electrons.e.T" => [x]])
+        expt = Experiment(trace=trace, probe=probe, collection=collection, lambda_m=_EF_LAMBDA,
+            volume_gradient=VolumeGradient(trace; samples=5))
         return sum(ideal_streak(expt))
     end
     w0 = 60.0 * EV
@@ -202,9 +208,9 @@ end
 
 @testset "EF11: a smeared density stays positive" begin
     template = _ef_plasma()
-    probe = _ef_probe(); collection = _ef_collection()
-    e = GradientSmearing(template; leaf="n_e", width=0.5, nodes=7)
-    for (w, p2, probe2, collection2, lambda2) in samples(e, template, probe, collection, _EF_LAMBDA)
+    at = _ef_spread(template, "volume_gradient.relative.n_e", 0.9; samples=7)
+    for q in 1:7
+        p2 = at(-1 + (2q - 1) / 7)
         @test p2.n_e > 0
         @test p2.electrons[1].n > 0
         @test p2.ions[1].n > 0
@@ -287,9 +293,7 @@ end
     rhs = a .* apply!(copy(P), P, e_const, nothing) .+ b .* apply!(copy(Q), Q, e_const, nothing)
     @test isapprox(lhs .- rhs, fill((1 - a - b) * e_const.level, size(P)); rtol=1e-14)
 
-    template = _ef_plasma()
-    for e in (KSmearing(half_angle_deg=1.0), GradientSmearing(template; leaf="electrons.e.T", width=10.0),
-        WavelengthCalibration(lambda_offset_nm=0.1))
+    for e in (KSmearing(half_angle_deg=1.0), WavelengthCalibration(lambda_offset_nm=0.1))
         @test stage(e) == :kernel
         @test islinear(e) == false
     end
@@ -314,15 +318,8 @@ end
 end
 
 @testset "EF17: every effect error of D28" begin
-    template = _ef_plasma()
     @test_throws "nodes must be 1, 3, 5 or 7" KSmearing(half_angle_deg=1.0, nodes=2)
     @test_throws "half angle must be finite and non-negative" KSmearing(half_angle_deg=-1.0)
-    @test_throws "nodes must be 1, 3, 5 or 7" GradientSmearing(template; leaf="electrons.e.T", width=1.0, nodes=2)
-    @test_throws "a fraction cannot be gradient-smeared" GradientSmearing(template; leaf="electrons.e.fraction", width=1.0)
-    @test_throws "a shape parameter cannot be gradient-smeared" GradientSmearing(
-        _ef_plasma(f_electron=SuperGaussian(3.0)); leaf="electrons.e.f.m", width=1.0)
-    @test_throws "smear the density as \"n_e\"" GradientSmearing(template; leaf="n_e_cm3", width=1.0)
-    @test_throws "width must be finite and non-negative" GradientSmearing(template; leaf="electrons.e.T", width=-1.0)
     @test_throws "FWHM must be strictly positive" SpectralIRF(fwhm_nm=-0.5)
     @test_throws "FWHM must be strictly positive" TemporalIRF(fwhm_ns=0.0)
     @test_throws "offsets must be strictly increasing" TabulatedKernel((1, 0), (1.0, 2.0))
@@ -332,22 +329,12 @@ end
 end
 
 @testset "EF18: parameters / reconstruct" begin
-    template = _ef_plasma()
-
     e1 = KSmearing(half_angle_deg=2.0, nodes=5)
     r1 = reconstruct(e1, parameters(e1))
     @test r1.half_angle == e1.half_angle
     @test r1.offsets == e1.offsets
     e1b = reconstruct(e1, (half_angle=e1.half_angle * 2,))
     @test e1b.offsets != e1.offsets
-
-    e2 = GradientSmearing(template; leaf="electrons.e.T", width=60.0 * EV, nodes=5)
-    r2 = reconstruct(e2, parameters(e2))
-    @test r2.width == e2.width
-    @test r2.offsets == e2.offsets
-    e2b = reconstruct(e2, (width=e2.width * 2,))
-    @test e2b.offsets != e2.offsets
-    @test e2b.ref === e2.ref
 
     e3 = WavelengthCalibration(lambda_offset_nm=0.05)
     @test reconstruct(e3, parameters(e3)).offset == e3.offset
@@ -371,31 +358,22 @@ end
 end
 
 @testset "EF20: show" begin
-    template = _ef_plasma()
     @test occursin("SpectralIRF", sprint(show, SpectralIRF(fwhm_nm=0.5)))
     @test occursin("TemporalIRF", sprint(show, TemporalIRF(fwhm_ns=0.08)))
     @test occursin("KSmearing", sprint(show, KSmearing(half_angle_deg=2.0)))
-    @test occursin("GradientSmearing", sprint(show, GradientSmearing(template; leaf="electrons.e.T", width=60.0)))
     @test occursin("WavelengthCalibration", sprint(show, WavelengthCalibration(lambda_offset_nm=0.05)))
     @test occursin("Sensitivity", sprint(show, Sensitivity(scale=2.0e-4)))
     @test occursin("ConstantBackground", sprint(show, ConstantBackground(level=25.0)))
 end
 
-@testset "EF21: KSmearing/GradientSmearing's reconstruct is concretely typed under a dual (D25)" begin
-    template = _ef_plasma()
-    d = ForwardDiff.Dual(0.02, 1.0)
+@testset "EF21: KSmearing's reconstruct is concretely typed under a dual (D25)" begin
+    d =ForwardDiff.Dual(0.02, 1.0)
     for n in (1, 3, 5, 7)
         eK = KSmearing(half_angle_deg=2.0, nodes=n)
         @inferred reconstruct(eK, (half_angle=d,))
         rebuiltK = reconstruct(eK, parameters(eK))
         @test rebuiltK.offsets === eK.offsets
         @test rebuiltK.weights === eK.weights
-
-        eG = GradientSmearing(template; leaf="electrons.e.T", width=60.0 * EV, nodes=n)
-        @inferred reconstruct(eG, (width=d,))
-        rebuiltG = reconstruct(eG, parameters(eG))
-        @test rebuiltG.offsets === eG.offsets
-        @test rebuiltG.weights === eG.weights
     end
 end
 
@@ -431,57 +409,42 @@ end
     probe = _ga_probe(); collection = _ga_collection()
     refs = Dict(1 => GA2_COLUMN_N1, 5 => GA2_COLUMN_N5, 7 => GA2_COLUMN_N7)
     for nodes in (1, 5, 7)
-        e = GradientSmearing(template; leaf="electrons.e.T_eV", width=60.0, nodes=nodes)
         col = zeros(512)
-        for (w, p2, probe2, collection2, lambdaq) in samples(e, template, probe, collection, _GA_LAMBDA)
-            col .+= w .* spectrum(p2, probe2, collection2, lambdaq)
+        for (w, p2) in _lo_samples(template, "electrons.e.T_eV", 60.0, nodes)
+            col .+= w .* spectrum(p2, probe, collection, _GA_LAMBDA)
         end
         @test all(col .=== refs[nodes])
     end
 end
 
-@testset "GA3: the A17 correction: leaf takes a boundary key and width its unit" begin
+@testset "GA3: the A17 correction: a spread's key takes its leaf's unit" begin
     template = _ef_plasma()
-    e1 = GradientSmearing(template; leaf="electrons.e.T_eV", width=60.0)
-    e2 = GradientSmearing(template; leaf="electrons.e.T", width=60.0 * EV)
-    @test e1.offsets === e2.offsets
-    @test e1.weights === e2.weights
-    @test e1.width === e2.width
-
-    e3 = GradientSmearing(template; leaf="ions.D.u_kms", width=10.0)
-    e4 = GradientSmearing(template; leaf="ions.D.u", width=10.0 * 1e3)
-    @test e3.offsets === e4.offsets
-    @test e3.width === e4.width
+    row(key, x) = PlasmaTrace(template; t_ns=[0.0], leaves=["volume_gradient.absolute.$key" => [x]]).values[1, 1]
+    @test row("electrons.e.T_eV", 60.0) === row("electrons.e.T", 60.0 * EV)
+    @test row("ions.D.u_kms", 10.0) === row("ions.D.u", 10.0 * 1e3)
 end
 
-@testset "GA4: the density is still the exception" begin
-    template = _ef_plasma()
-    e = GradientSmearing(template; leaf="n_e", width=0.5)
-    @test e.logarithmic
-    @test_throws "smear the density as \"n_e\"" GradientSmearing(template; leaf="n_e_cm3", width=0.5)
-end
-
-# GA5's per-sample cost is `samples` yielding a whole rebuilt Plasma, 1744 B because
+# GA5's per-sample cost is one whole rebuilt Plasma a sample, 1744 B because
 # SuperGaussian{Float64,198} holds its table slice inline as NTuple{198,Float64}; the Maxwellian
 # Plasma is 136 B and allocates zero, which is why EF9 and XP13 never saw it. It costs 3.1 MiB
 # and 0.0% of wall time on a full streak; the layout fix is a Phase 3 item (A33), not attempted
 # here.
-@testset "GA5: the per-bin kernel's cost is bounded by one Plasma per smearing node" begin
+@testset "GA5: the per-bin kernel's cost is bounded by one Plasma per volume sample" begin
     template = _ga_template()
     probe = _ga_probe(); collection = _ga_collection()
-    trace = PlasmaTrace(template; t_ns=[0.0])
+    trace = PlasmaTrace(template; t_ns=[0.0], leaves=["volume_gradient.absolute.electrons.e.T_eV" => [60.0]])
     allocs = Dict{Int,Int}()
-    for nodes in (1, 5, 7)
-        e = GradientSmearing(template; leaf="electrons.e.T_eV", width=60.0, nodes=nodes)
-        expt = Experiment(trace=trace, probe=probe, collection=collection, lambda_m=_GA_LAMBDA, effects=(e,))
+    for n in (1, 5, 7)
+        expt = Experiment(trace=trace, probe=probe, collection=collection, lambda_m=_GA_LAMBDA,
+            volume_gradient=VolumeGradient(trace; samples=n))
         FT = _streak_eltype(expt)
         P = Matrix{FT}(undef, length(_GA_LAMBDA), 1)
         cache = _make_cache(FT, length(_GA_LAMBDA))
         _bk!() = _bin_kernel!(P, expt, 1, cache)
         _bk!()
-        allocs[nodes] = @allocated _bk!()
+        allocs[n] = @allocated _bk!()
     end
-    @info "GA1 allocations by node count" allocs
+    @info "GA1 allocations by sample count" allocs
     @test allocs[1] <= 2048
     @test allocs[7] <= 7 * 2048
 end
@@ -525,16 +488,11 @@ end
 # ------------------------------------------------------------------------------------------
 
 @testset "EF22: the effects' guards compare primal values (Phase 4.D spec D15)" begin
-    template = Plasma(n_e_cm3=1e19, electrons=[electrons(T_eV=100.0)])
     for s in (1.0, -1.0)
         # an admissible zero is admitted, whatever the seed (effects.jl :213, :228, :292, :316)
         @test ForwardDiff.value(KSmearing(half_angle_rad=ForwardDiff.Dual(0.0, s)).half_angle) === 0.0
         @test ForwardDiff.value(reconstruct(KSmearing(half_angle_rad=0.0),
             (half_angle=ForwardDiff.Dual(0.0, s),)).half_angle) === 0.0
-        @test ForwardDiff.value(GradientSmearing(template; leaf="electrons.e.T",
-            width=ForwardDiff.Dual(0.0, s)).width) === 0.0
-        @test ForwardDiff.value(reconstruct(GradientSmearing(template; leaf="electrons.e.T", width=0.0),
-            (width=ForwardDiff.Dual(0.0, s),)).width) === 0.0
         # an inadmissible zero is refused, whatever the seed (:485, :562, :569)
         @test_throws "sigma must be strictly positive" TRUST.GaussianKernel(ForwardDiff.Dual(0.0, s))
         @test_throws "SpectralIRF: FWHM must be strictly positive" SpectralIRF(fwhm_m=ForwardDiff.Dual(0.0, s))

@@ -37,7 +37,7 @@ matrix outside a test.
 - `blocks[j]` is `N_lambda x p_j`: `dP[:,j] / d(bin-j entries)`, `p_j = length(bin_entries[j])`.
 - `kernel_globals` is `N_lambda x N_t x n_kernel_global`: `dP / d(kernel global)`, one whole
   `N_lambda x N_t` slice per scalar fitted variable that affects `P` (bound to a plasma leaf, or
-  to an in-kernel effect's parameter -- `KSmearing`, `GradientSmearing`, `WavelengthCalibration`;
+  to an in-kernel effect's parameter -- `KSmearing`, `WavelengthCalibration`;
   the scalar may reach that target directly or through one or more dependents).
 - `chain_globals[c]` is one `N_lambda x N_t` matrix per scalar fitted variable bound to a
   chain-stage effect parameter (`SpectralIRF`/`TemporalIRF`'s `sigma`, `Sensitivity`'s `scale`,
@@ -127,7 +127,7 @@ stale partial surviving from a previous sweep or a previous bin (Pitfall 6).
 end
 
 # Allocation-free rebuild of the in-kernel effects' bound scalar parameters (D18's "do not seed
-# chain globals here": only KSmearing/GradientSmearing/WavelengthCalibration ever appear here,
+# chain globals here": only KSmearing/WavelengthCalibration ever appear here,
 # since a chain-stage effect's parameter never enters P). Written by hand, not via parameters.jl's
 # `_rebuild_effect`, which allocates a temporary Vector per field (fine in `unflatten`, not fine
 # here: JT11 and JT16 require this per-bin pass to allocate zero bytes once warmed).
@@ -159,8 +159,6 @@ _rebuild_kernel_effect(e, bs::Tuple, vals) = _rebuild_bound_effect(e, bs, vals)
 
 _rebuild_bound_effect(e::KSmearing, bs::Tuple, vals) =
     reconstruct(e, (half_angle=_bound_value(bs, :half_angle, e.half_angle, vals),))
-_rebuild_bound_effect(e::GradientSmearing, bs::Tuple, vals) =
-    reconstruct(e, (width=_bound_value(bs, :width, e.width, vals),))
 _rebuild_bound_effect(e::WavelengthCalibration, bs::Tuple, vals) =
     reconstruct(e, (offset=_bound_value(bs, :offset, e.offset, vals),
                     dispersion_scale=_bound_value(bs, :dispersion_scale, e.dispersion_scale, vals)))

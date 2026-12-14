@@ -38,7 +38,7 @@ function _tk_dual_pass_bytes(n::Integer)
     flag = TRUST._prefactor_flag(expt.prefactor)
     _jb!() = _jacobian_bin!(block, kernel_globals, 1, work_trace, vals, col_cache, pspec, nvar, G,
         kernel_global_idx, kernel_global_of_var, kernel_effects0, kernel_bindings,
-        expt.probe, expt.collection, expt.lambda, flag, theta)
+        expt.probe, expt.collection, expt.lambda, flag, theta, expt.gain, expt.volume_gradient)
     _jb!()
     return (@allocated _jb!()), kernel_effects0, G
 end
@@ -53,7 +53,7 @@ end
     for n in (0, 4)
         bytes, kernel_effects0, G = _tk_dual_pass_bytes(n)
         @test kernel_effects0[2] === _tk_rays()
-        @test length(kernel_effects0) == (n == 0 ? 4 : 5)
+        @test length(kernel_effects0) == (n == 0 ? 3 : 4)
         @test G == 4
         @test bytes == 0
     end

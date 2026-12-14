@@ -115,8 +115,8 @@ end
 
 At most one effect of each `_chain_class` other than `:none` (spec D8): `SpectralIRF`,
 `TemporalIRF`, `Sensitivity`, and, since Step 4.A.1a, `WavelengthCalibration` — chain order 1
-holds three different classes (`KSmearing`, `GradientSmearing`, `WavelengthCalibration`), which is
-why this counts by `_chain_class` rather than by `_chain_order` as it did through Phase 3.
+holds several different types (`KSmearing`, `TabulatedKSmearing`, `WavelengthCalibration`,
+`PixelIntegration`), which is why this counts by `_chain_class` rather than by `_chain_order` as it did through Phase 3.
 
 Spec D8.
 """

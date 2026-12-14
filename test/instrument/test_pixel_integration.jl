@@ -31,8 +31,8 @@ include(joinpath(@__DIR__, "..", "fixtures", "sampling_fixture.jl"))
     # innermost whatever the order given, every other effect's order kept
     expt = _pi_kb_expt(4)
     @test [nameof(typeof(x)) for x in expt.effects] ==
-          [:KSmearing, :GradientSmearing, :WavelengthCalibration, :PixelIntegration, :SpectralIRF, :Sensitivity]
-    @test length(_kernel_effects(expt)) == 4
+          [:KSmearing, :WavelengthCalibration, :PixelIntegration, :SpectralIRF, :Sensitivity]
+    @test length(_kernel_effects(expt)) == 3
 
     trace = PlasmaTrace(_pi_gn_plasma(); t_ns=[4.6])
     @test_throws "only one PixelIntegration is allowed" Experiment(; trace=trace, probe=_PI_PROBE,
@@ -103,7 +103,7 @@ end
     for n in (3, 4)
         expt = _pi_kb_expt(n)
         P = ideal_streak(expt)
-        ks = expt.effects[1]; gs = expt.effects[2]; wc = expt.effects[3]
+        ks = expt.effects[1]; wc = expt.effects[2]
         lam = expt.lambda
         lref = (first(lam) + last(lam)) / 2
         cal = lam .+ wc.offset .+ wc.dispersion_scale .* (lam .- lref)
@@ -111,11 +111,14 @@ end
         j = 2
         pj = plasma(expt.trace, j)
         ref = zeros(length(lam))
-        for (wq, oq) in zip(ks.weights, ks.offsets), (wg, og) in zip(gs.weights, gs.offsets), i in 1:n
+        leaf = TRUST._resolve_leaf(pj, LeafPath("electrons.e.T"))
+        d = 50.0 * EV   # the spread of T_e, three samples across the volume
+        for (wq, oq) in zip(ks.weights, ks.offsets), q in 1:3, i in 1:n
             coll = Collection{Float64}(_PI_COLL.theta + oq, :exact, 0.0, 0.0, 0, 0.0)
-            pg = TRUST._with_leaf(pj, gs.ref, TRUST._leaf_value(pj, gs.ref) + og)
+            s = -1 + (2q - 1) / 3
+            pg = TRUST._with_leaf(pj, leaf, TRUST._leaf_value(pj, leaf) + d * s)
             axis = cal .+ ((i - (n + 1) / 2) / n) .* pitch
-            ref .+= (wq * wg / n) .* spectrum(pg, _PI_PROBE, coll, axis)
+            ref .+= (wq * (1 / 3) / n) .* spectrum(pg, _PI_PROBE, coll, axis)
         end
         @test maximum(abs.(P[:, j] .- ref)) <= 1e-13 * maximum(abs, ref)
     end

@@ -106,32 +106,35 @@ function _tk_streak(dir::AbstractString)
     return nothing
 end
 
-# test_jacobian.jl's KB fixture (every kernel-stage parameter bindable) with the rays after its
-# KSmearing, and a PixelIntegration of `n` sub-samples last (none for n = 0).
+# test_jacobian.jl's KB fixture (every kernel-stage parameter bindable, and an absolute spread of T_e
+# across the volume) with the rays after its KSmearing, and a PixelIntegration of `n` sub-samples
+# last (none for n = 0).
 _tk_kb_template() = Plasma(; n_e_cm3=3e19, electrons=[electrons(T_eV=400.0)],
     ions=[ion(name="D", mass_amu=2.014, charge=1, T_eV=200.0, u_kms=0.0)])
 
 function _tk_kb_problem(n::Integer)
-    trace = PlasmaTrace(_tk_kb_template(); t_ns=[0.0, 1.0, 2.0, 3.0])
+    trace = PlasmaTrace(_tk_kb_template(); t_ns=[0.0, 1.0, 2.0, 3.0],
+        leaves=["volume_gradient.absolute.electrons.e.T_eV" => fill(50.0, 4)])
     pe = n == 0 ? () : (PixelIntegration(subsamples=n),)
     expt = Experiment(trace=trace, probe=_TK_PROBE, collection=_TK_COLL,
         lambda_m=collect(range(262.9, 263.6; length=16)) .* 1e-9,
         effects=(KSmearing(half_angle_deg=2.0, nodes=3), _tk_rays(),
-            GradientSmearing(_tk_kb_template(); leaf="electrons.e.T_eV", width=30.0, nodes=3),
             WavelengthCalibration(lambda_offset_nm=0.02, dispersion_scale=0.001), pe...,
-            SpectralIRF(fwhm_nm=0.08), Sensitivity(scale=1.0e-6)))
+            SpectralIRF(fwhm_nm=0.08), Sensitivity(scale=1.0e-6)),
+        volume_gradient=VolumeGradient(trace; samples=3))
     idx(T) = findfirst(e -> e isa T, expt.effects)
     pspec = ParameterSpec(expt;
         variables=[FittedVariable("T_D"; bounds=(50.0, 800.0), init=200.0, time_varying=true),
             FittedVariable("half"; bounds=(0.001, 0.2), init=2 * pi / 180),
-            FittedVariable("gw"; bounds=(1.0 * EV, 100.0 * EV), init=30.0 * EV),
+            FittedVariable("gw"; bounds=(1.0, 150.0), init=50.0),
             FittedVariable("dlam"; bounds=(-0.2e-9, 0.2e-9), init=0.02e-9),
             FittedVariable("eps"; bounds=(-0.01, 0.01), init=0.001)],
         bindings=["T_D" => "ions.D.T_eV", "half" => (idx(KSmearing), :half_angle),
-            "gw" => (idx(GradientSmearing), :width), "dlam" => (idx(WavelengthCalibration), :offset),
+            "gw" => "volume_gradient.absolute.electrons.e.T_eV", "dlam" => (idx(WavelengthCalibration), :offset),
             "eps" => (idx(WavelengthCalibration), :dispersion_scale)])
     working = Experiment(; trace=pspec.trace, probe=expt.probe, collection=expt.collection,
-        lambda_m=expt.lambda, effects=expt.effects)
+        lambda_m=expt.lambda, effects=expt.effects,
+        volume_gradient=VolumeGradient(pspec.trace; samples=expt.volume_gradient.samples))
     theta0 = flatten(pspec)
     image = measure(unflatten(working, pspec, theta0))
     data = StreakData(lambda_m=working.lambda, t_s=working.t, image=image,

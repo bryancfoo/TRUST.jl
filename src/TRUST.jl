@@ -76,7 +76,7 @@ export susceptibility, dielectric, spectral_density, spectrum, spectrum!
 export ProbeBeam, Collection, wavevector, polarization_factor, kdirection, detector_axis
 
 # instrument (2.2, 2.3, 2.3a, 2.3b)
-export AbstractInstrumentEffect, SpectralIRF, TemporalIRF, KSmearing, GradientSmearing,
+export AbstractInstrumentEffect, SpectralIRF, TemporalIRF, KSmearing,
        WavelengthCalibration, Sensitivity, ConstantBackground, PolynomialBackground,
        ImageBackground, RationalBackground, GaussianKernel, TabulatedKernel, PixelIntegration,
        TabulatedKSmearing

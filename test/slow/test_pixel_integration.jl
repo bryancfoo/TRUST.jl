@@ -41,7 +41,7 @@ include(joinpath(@__DIR__, "..", "fixtures", "sampling_fixture.jl"))
     flag = TRUST._prefactor_flag(expt.prefactor)
     _jb!() = _jacobian_bin!(block, kernel_globals, 1, work_trace, vals, col_cache, pspec, nvar, G,
         kernel_global_idx, kernel_global_of_var, kernel_effects0, kernel_bindings,
-        expt.probe, expt.collection, expt.lambda, flag, theta)
+        expt.probe, expt.collection, expt.lambda, flag, theta, expt.gain, expt.volume_gradient)
     _jb!()
     @test (@allocated _jb!()) == 0
 

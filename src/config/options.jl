@@ -89,7 +89,7 @@ Base.@kwdef struct HermiteExpansionOptions
     c6::Float64 = 0.0
 end
 
-# --- EFFECT_REGISTRY's ten option structs ---
+# --- EFFECT_REGISTRY's eleven option structs ---
 
 """
     KSmearingOptions
@@ -117,20 +117,6 @@ gives both lists. An instrument table may not name it beside `k_smearing` (Phase
 Base.@kwdef struct TabulatedKSmearingOptions
     offsets_deg::Vector{Float64} = Float64[]
     weights::Vector{Float64} = Float64[]
-end
-
-"""
-    GradientSmearingOptions
-
-Deck keys for `GradientSmearing` (spec D10, D11, A17). `leaf` is a boundary key (`""` is not a
-valid leaf and must be overridden by the deck); `width` is in that leaf's own unit. The template
-`Plasma` `GradientSmearing`'s real constructor additionally needs is not a deck key: it comes
-from the deck's already-parsed `[plasma]` section (chunk 12), not from this option struct.
-"""
-Base.@kwdef struct GradientSmearingOptions
-    leaf::String = ""
-    width::Float64 = 0.0
-    nodes::Int = 5
 end
 
 """

@@ -420,7 +420,7 @@ carries are genuinely zero. Specializes the generic `_widen_shape(f::AbstractVel
 ::Type{FT})` (`src/plasma/trace.jl`), which instead calls `reconstruct` and so re-derives `x0(m)`,
 `C(m)` and every slice entry in dual arithmetic for partials that are identically zero (measured,
 spec D14: 12.8 µs per call, about 11% of an 18.5 ms `ForwardDiff.derivative` pass on a 128 × 32
-streak with five `GradientSmearing` nodes). **Copies both slices** (Phase 3.C spec D6: forgetting
+streak with five plasmas a bin). **Copies both slices** (Phase 3.C spec D6: forgetting
 `dm_slice` would make exactly this re-derivation happen for partials that are identically zero,
 the same mistake in reverse). `L = 0` and `LM = 0` (the slice-free form `_sg_uncached` builds, and
 every plain-`m` shape) widen through the same line with no special case: `NTuple{0,FT}(())` is the

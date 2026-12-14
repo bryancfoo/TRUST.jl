@@ -115,7 +115,7 @@ One numeric deck value (D9, 7.6): a `Real` becomes `Float64`; a `String` is a va
 when `refs_allowed`, checked against `known_names` (D39's two read_deck fragments), and is
 otherwise a loud error naming the key -- the generic "takes a string, not a variable reference"
 message, unless `refs_reason` is non-empty (D12, chunk 4), in which case that text is thrown
-instead (`gradient_smearing.width`'s "its conversion factor is the smeared leaf's own" reason;
+instead (`tabulated_k_smearing`'s "takes numbers only" reason;
 every other caller leaves `refs_reason` empty, so no other refusal's text moves). Shared by every
 numeric key this file resolves, whether it belongs to an option struct (`_fill_option_fields`) or,
 like a plasma species' `T_eV`, does not.
@@ -227,10 +227,7 @@ end
 # > the Jacobian path (`_build_chain_globals`, `src/inversion/jacobian.jl`, D11a) multiply by
 # > `Binding.factor`, so the two agree.
 # >
-# > **`GradientSmearingOptions.width` is the one key still refused**, with a message naming why
-# > (`_fill_option_fields`'s `refs_reason` argument, D12): its conversion factor is the smeared
-# > leaf's own (`_leaf_si_path(e.leaf)[2]`), which is not a constant of the key and so cannot live
-# > in this static table. `_INSTRUMENT_REF_OK`, the old four-component safe subset, is gone;
+# > `_INSTRUMENT_REF_OK`, the old four-component safe subset, is gone;
 # > `haskey(_INSTRUMENT_BINDING, regname)` is the whole test now.
 # >
 # > **What this box said through chunk 3** (Phase 3 chunk 12, quoted so the correction is on the
@@ -848,14 +845,14 @@ end
 
 const _INSTRUMENT_SINGLE_REGISTRY_NAME = Dict{String,String}(
     "spectral_irf" => "SpectralIRF", "temporal_irf" => "TemporalIRF", "k_smearing" => "KSmearing",
-    "gradient_smearing" => "GradientSmearing", "wavelength_calibration" => "WavelengthCalibration",
+    "wavelength_calibration" => "WavelengthCalibration",
     "sensitivity" => "Sensitivity", "pixel_integration" => "PixelIntegration",
     "tabulated_k_smearing" => "TabulatedKSmearing")
 const _INSTRUMENT_TOP_KEYS = (keys(_INSTRUMENT_SINGLE_REGISTRY_NAME)..., "background")
 
 const _INSTRUMENT_OPTIONS = Dict{String,Any}(
     "SpectralIRF" => SpectralIRFOptions, "TemporalIRF" => TemporalIRFOptions,
-    "KSmearing" => KSmearingOptions, "GradientSmearing" => GradientSmearingOptions,
+    "KSmearing" => KSmearingOptions,
     "WavelengthCalibration" => WavelengthCalibrationOptions, "Sensitivity" => SensitivityOptions,
     "Constant" => ConstantBackgroundOptions, "Polynomial" => PolynomialBackgroundOptions,
     "Rational" => RationalBackgroundOptions, "PixelIntegration" => PixelIntegrationOptions,
@@ -881,7 +878,7 @@ fields of the component's own option struct appear, since `_fill_option_fields` 
 any other key against `fieldnames(T)` -- which is why there is no `lambda_offset_m`,
 `half_angle_rad` or `fwhm_m` row: those are constructor keywords, not deck keys.
 `haskey(_INSTRUMENT_BINDING, regname)` is what `refs_allowed` now means for an instrument
-component (replacing `_INSTRUMENT_REF_OK`); `GradientSmearing` is the one component absent, D12.
+component (replacing `_INSTRUMENT_REF_OK`); a component with no fittable parameter has no row.
 """
 const _INSTRUMENT_BINDING = Dict{String,Dict{String,Tuple{Symbol,Float64,String}}}(
     "WavelengthCalibration" => Dict(
@@ -912,15 +909,6 @@ const _INSTRUMENT_BINDING = Dict{String,Dict{String,Tuple{Symbol,Float64,String}
     ),
 )
 
-# GradientSmearing.width's conversion factor is the smeared leaf's own (_leaf_si_path(e.leaf)[2]),
-# not a constant of the key, so it cannot live in the table above; this is its refusal's reason
-# (D12), threaded through _fill_option_fields as refs_reason so the generic "takes a string, not a
-# variable reference" message does not move for every other refused key (there are none left).
-const _GRADIENT_SMEARING_WIDTH_REFS_REASON =
-    "read_deck: key \"width\" in section \"instrument.gradient_smearing\" cannot be a variable " *
-    "reference: its conversion factor is the smeared leaf's own and is not known to the binding " *
-    "layer (conventions.md 7.6)."
-
 # TabulatedKSmearing has no fittable parameter (Phase 4.G spec D7), so a string in either of its two
 # lists is refused with this reason rather than the generic one, which would call the key a string.
 const _TABULATED_K_SMEARING_REFS_REASON =
@@ -928,12 +916,15 @@ const _TABULATED_K_SMEARING_REFS_REASON =
     "weights cannot hold a variable reference, since a TabulatedKSmearing has no fittable parameter"
 
 const _INSTRUMENT_REFS_REASON = Dict{String,String}(
-    "GradientSmearing" => _GRADIENT_SMEARING_WIDTH_REFS_REASON,
     "TabulatedKSmearing" => _TABULATED_K_SMEARING_REFS_REASON)
 
 const _BACKGROUND_TYPES = ("Constant", "Polynomial", "Rational", "Image")
 
 function _validate_instrument_section(given::AbstractDict, known_names::AbstractSet{String})
+    # A removed key is told what replaced it, not only that it is unknown.
+    haskey(given, "gradient_smearing") && throw(ArgumentError(
+        "read_deck: \"instrument.gradient_smearing\" was removed; give a spread of plasma values across the " *
+        "scattering volume in [fit.volume_gradient]"))
     _check_known_keys(given, _INSTRUMENT_TOP_KEYS, "instrument")
     # Step 4.H.0 (Phase 4.H spec D4): the two aperture keys compose in the kernel's fold, so one table
     # naming both would smear the spectrum twice (Phase E's A6 item 9). Refused here; in Julia the two
@@ -1695,19 +1686,15 @@ end
 # build_problem: [instrument]
 # ------------------------------------------------------------------------------------------
 
-_construct_effect(ctor, kwargs::AbstractDict, ::Plasma) = ctor(; kwargs...)
-_construct_effect(::Type{GradientSmearing}, kwargs::AbstractDict, template::Plasma) =
-    GradientSmearing(template; kwargs...)
-
 const _EFFECT_CTOR = Dict{String,Any}(
     "SpectralIRF" => SpectralIRF, "TemporalIRF" => TemporalIRF, "KSmearing" => KSmearing,
-    "GradientSmearing" => GradientSmearing, "WavelengthCalibration" => WavelengthCalibration,
+    "WavelengthCalibration" => WavelengthCalibration,
     "Sensitivity" => Sensitivity, "Constant" => ConstantBackground,
     "Polynomial" => PolynomialBackground, "Rational" => RationalBackground,
     "PixelIntegration" => PixelIntegration, "TabulatedKSmearing" => TabulatedKSmearing)
 
 """
-    _build_effect_and_pending!(pending, regname, filled, vals, template) -> AbstractInstrumentEffect
+    _build_effect_and_pending!(pending, regname, filled, vals) -> AbstractInstrumentEffect
 
 One instrument effect (spec D33): `filled`'s own `_VarRef`s substituted by their placeholder
 values and pushed onto `pending` as `(name, effect_object, field, element, factor, unit_key)`
@@ -1715,46 +1702,22 @@ six-tuples (D9, D10, chunk 4) -- `field`, `factor` and `unit_key` come from
 `_INSTRUMENT_BINDING[regname][deck_key]`, not from the deck key itself (that table is what closes
 Phase 3's B5; see the box above `_fill_option_fields`), `effect_object` this very effect, resolved
 to a binding target only once `build_problem` knows the effect's final index in `expt.effects`
-(the `findfirst(e -> e === effect, expt0.effects)` loop there). `GradientSmearing`'s `leaf` carries
-a `"plasma."` prefix in the deck (`conventions.md` 7.6); it is stripped here before
-`GradientSmearing`'s own constructor parses it, which is the one place a raw SI/boundary leaf key
-is legal without that prefix. `GradientSmearing` itself never reaches the table lookup below: its
-one numeric key, `width`, is refused a variable reference before `read_deck` gets here (D12).
+(the `findfirst(e -> e === effect, expt0.effects)` loop there).
 """
-_deck_field_value!(::Any, key::String, v, refs::Vector{Tuple{String,Symbol,Int}},
-                    vals::Dict{String,Float64}, fieldsym::Symbol) =
-    _resolve_and_collect!(refs, v, vals, fieldsym)
-
-"""
-    _deck_field_value!(::Type{GradientSmearing}, key, v, refs, vals, fieldsym)
-
-`GradientSmearing`'s one exception (`conventions.md` 7.6): its `leaf` key carries a `"plasma."`
-prefix in the deck, stripped here before `GradientSmearing`'s own constructor parses it (the one
-place a raw SI/boundary leaf key is legal without that prefix). Dispatched on the effect's own
-constructor type, exactly as `_construct_effect`'s `template` special case is -- never a
-hand-written `if` on the component's name (`conventions.md` 7.2, DK10).
-"""
-function _deck_field_value!(::Type{GradientSmearing}, key::String, v, refs::Vector{Tuple{String,Symbol,Int}},
-                             vals::Dict{String,Float64}, fieldsym::Symbol)
-    key == "leaf" && v isa AbstractString && return startswith(v, "plasma.") ? v[8:end] : v
-    return _resolve_and_collect!(refs, v, vals, fieldsym)
-end
-
 function _build_effect_and_pending!(pending::Vector{Tuple{String,Any,Symbol,Int,Float64,String}},
-                                     regname::String, filled::AbstractDict, vals::Dict{String,Float64},
-                                     template::Plasma)
+                                     regname::String, filled::AbstractDict, vals::Dict{String,Float64})
     ctor = _EFFECT_CTOR[regname]
     resolved = Dict{Symbol,Any}()
     local_refs = Tuple{String,String,Int}[]   # (variable name, deck key, element)
     for (k, v) in filled
         fieldsym = Symbol(k)
         refs = Tuple{String,Symbol,Int}[]
-        resolved[fieldsym] = _deck_field_value!(ctor, k, v, refs, vals, fieldsym)
+        resolved[fieldsym] = _resolve_and_collect!(refs, v, vals, fieldsym)
         for (nm, fs, elem) in refs
             push!(local_refs, (nm, String(fs), elem))
         end
     end
-    effect = _construct_effect(ctor, resolved, template)
+    effect = ctor(; resolved...)
     ks = keys(parameters(effect))
     binding_table = get(_INSTRUMENT_BINDING, regname, nothing)
     for (nm, deck_key, elem) in local_refs
@@ -2040,15 +2003,15 @@ function _assemble_problem(s::AbstractDict, chan_list::AbstractVector,
         chan = chan_list[c]
         pending = Tuple{String,Any,Symbol,Int,Float64,String}[]
         effects = AbstractInstrumentEffect[]
-        for key in ("k_smearing", "tabulated_k_smearing", "gradient_smearing", "wavelength_calibration",
+        for key in ("k_smearing", "tabulated_k_smearing", "wavelength_calibration",
                     "pixel_integration", "spectral_irf", "temporal_irf", "sensitivity")
             haskey(chan["instrument"], key) || continue
             regname = _INSTRUMENT_SINGLE_REGISTRY_NAME[key]
-            push!(effects, _build_effect_and_pending!(pending, regname, chan["instrument"][key], vals, template))
+            push!(effects, _build_effect_and_pending!(pending, regname, chan["instrument"][key], vals))
         end
         for bg in get(chan["instrument"], "background", Any[])
             bg_fields = Dict(k => v for (k, v) in bg if k != "type")
-            push!(effects, _build_effect_and_pending!(pending, bg["type"], bg_fields, vals, template))
+            push!(effects, _build_effect_and_pending!(pending, bg["type"], bg_fields, vals))
         end
         pending_by_channel[c] = pending
         effects_by_channel[c] = Tuple(effects)

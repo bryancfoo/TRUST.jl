@@ -21,8 +21,10 @@ using REPL: REPL  # gives Base.Docs.doc its methods (empty otherwise); see OB7 b
 _ob_perturb(theta0::AbstractVector, scale::Real=0.05) = theta0 .+ scale .* (1:length(theta0))
 
 function _ob_working(expt::Experiment, pspec::ParameterSpec)
+    gradient = expt.volume_gradient === nothing ? nothing :
+               VolumeGradient(pspec.trace; samples=expt.volume_gradient.samples)
     return Experiment(; trace=pspec.trace, probe=expt.probe, collection=expt.collection,
-        lambda_m=expt.lambda, effects=expt.effects, prefactor=expt.prefactor)
+        lambda_m=expt.lambda, effects=expt.effects, prefactor=expt.prefactor, volume_gradient=gradient)
 end
 
 function _ob_data(working::Experiment, pspec::ParameterSpec, theta::AbstractVector)
@@ -81,20 +83,21 @@ end
 const _OB_P3_LAMBDA_NM = collect(range(262.9, 263.6; length=8))
 
 function _ob_p3_expt()
-    trace = PlasmaTrace(_ob_p3_template(); t_ns=[0.0, 1.0, 2.0, 3.0])
+    trace = PlasmaTrace(_ob_p3_template(); t_ns=[0.0, 1.0, 2.0, 3.0],
+        leaves=["volume_gradient.absolute.electrons.e.T_eV" => fill(50.0, 4)])
     probe = ProbeBeam(lambda_probe_nm=263.25)
     collection = Collection(theta_deg=60.0, k_model=:exact)
     lambda_m = _OB_P3_LAMBDA_NM .* 1e-9
     effects = (
         KSmearing(half_angle_deg=2.0, nodes=3),
-        GradientSmearing(_ob_p3_template(); leaf="electrons.e.T_eV", width=30.0, nodes=3),
         WavelengthCalibration(lambda_offset_nm=0.02),
         SpectralIRF(fwhm_nm=0.08),
         TemporalIRF(TabulatedKernel((-1, 0, 2), (0.2, 0.5, 0.3))),
         Sensitivity(scale=1.0e-6, lambda_nm=[262.0, 263.25, 264.5], response=[0.8, 1.0, 0.9]),
         RationalBackground(numerator=(20.0, 2.0), denominator=(0.3,)),
     )
-    return Experiment(trace=trace, probe=probe, collection=collection, lambda_m=lambda_m, effects=effects)
+    return Experiment(trace=trace, probe=probe, collection=collection, lambda_m=lambda_m, effects=effects,
+        volume_gradient=VolumeGradient(trace; samples=3))
 end
 
 function _ob_p3_pspec(expt::Experiment)

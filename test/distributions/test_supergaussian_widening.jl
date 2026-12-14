@@ -5,11 +5,12 @@
 
 using Test
 using TRUST
-using TRUST: _widen_shape, _sg_uncached, SG_TABLE
+using TRUST: _widen_shape, _sg_uncached, _leaf_si_path, SG_TABLE
 import ForwardDiff
 using ForwardDiff: Dual
 
 include(joinpath(@__DIR__, "..", "fixtures", "rf1_reference.jl"))
+include(joinpath(@__DIR__, "..", "fixtures", "leaf_offsets_fixture.jl"))
 
 # --- WD1: the copy is a copy ---
 
@@ -41,14 +42,13 @@ end
 # --- WD2: a derivative through the copy-widened path agrees with central differences ---
 # This is the property that matters (D14): if the copy silently dropped or corrupted a value,
 # the *value* the derivative is taken of would be wrong and this is the row that would catch it.
-# The path exercised is exactly GA2's: GradientSmearing on a super-Gaussian template, samples(),
-# which calls _with_leaf -> _widen_plasma -> _widen_shape on the smeared species.
+# The path exercised is exactly GA2's: _lo_samples on a super-Gaussian template, which calls
+# _with_leaf -> _widen_plasma -> _widen_shape on the offset species.
 
-function _wd_gs_functional(template, probe, collection, lambda, e0, w)
-    e = reconstruct(e0, (width=w,))
+function _wd_offsets_functional(template, probe, collection, lambda, w)
     total = zero(w)
-    for (weight, p2, probe2, collection2, lambdaq) in samples(e, template, probe, collection, lambda)
-        total += weight * sum(spectrum(p2, probe2, collection2, lambdaq))
+    for (weight, p2) in _lo_samples(template, "electrons.e.T", w, 5)
+        total += weight * sum(spectrum(p2, probe, collection, lambda))
     end
     return total
 end
@@ -62,9 +62,8 @@ end
     lambda = collect(range(235e-9, 255e-9; length=64))
 
     for width_ev in (30.0, 60.0)
-        e0 = GradientSmearing(template; leaf="electrons.e.T_eV", width=width_ev, nodes=5)
-        w0 = e0.width   # SI: reconstruct's `width` is parameters(e0).width, already SI
-        f(w) = _wd_gs_functional(template, probe, collection, lambda, e0, w)
+        w0 = width_ev * _leaf_si_path("electrons.e.T_eV")[2]   # SI: the derivative is by the width in J
+        f(w) = _wd_offsets_functional(template, probe, collection, lambda, w)
 
         ad = ForwardDiff.derivative(f, w0)
         h = 1e-6 * w0
@@ -120,10 +119,9 @@ end
     lambda = collect(range(235e-9, 255e-9; length=512))
     refs = Dict(1 => GA2_COLUMN_N1, 5 => GA2_COLUMN_N5, 7 => GA2_COLUMN_N7)
     for nodes in (1, 5, 7)
-        e = GradientSmearing(template; leaf="electrons.e.T_eV", width=60.0, nodes=nodes)
         col = zeros(512)
-        for (w, p2, probe2, collection2, lambdaq) in samples(e, template, probe, collection, lambda)
-            col .+= w .* spectrum(p2, probe2, collection2, lambdaq)
+        for (w, p2) in _lo_samples(template, "electrons.e.T_eV", 60.0, nodes)
+            col .+= w .* spectrum(p2, probe, collection, lambda)
         end
         @test all(col .=== refs[nodes])
     end

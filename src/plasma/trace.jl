@@ -573,8 +573,8 @@ Selecting scalars first and constructing once collapses the merge to `isbits` va
 per-bin cost becomes one `Plasma` escaping to the heap rather than one per sample (measured
 2026-09-11: 9040 B -> 1808 B at `NQ = 5`, independent of `NQ` thereafter; GA1, GA2).
 
-**Cannot serve a shape-parameter leaf** — `GradientSmearing` refuses one for exactly this reason
-(spec D10); `plasma(trace, j)` keeps `_snapshot_shape` for the shape case it does support.
+**Cannot serve a shape-parameter leaf** — a spread across the volume refuses one for exactly this
+reason; `plasma(trace, j)` keeps `_snapshot_shape` for the shape case it does support.
 
 Spec D40 (Step 2.3a Build), A15.
 """
@@ -595,12 +595,12 @@ end
 A `Plasma` equal to `p` but for the one leaf `ref` names, replaced by `value` (SI), with every
 species' density re-resolved from `n_e` and its (possibly just-changed) fraction, exactly as
 `plasma(trace, j)` does. `value`'s type need not match `p`'s own element type — a dual `value`
-(from a fitted `GradientSmearing` width, say) widens `p` first (`_widen_plasma`, the same
+(from a fitted spread across the volume, say) widens `p` first (`_widen_plasma`, the same
 promotion `PlasmaTrace`'s constructor does), so the widening is a compile-time-resolved no-op
 (and hence allocation-free) whenever `value`'s type already matches `p`'s. Allocation-free in
 that common case: `ntuple`/`map` over each `SpeciesSet`'s tuple, `_species_with_leaf` (A15)
 selecting field values before constructing each species once. `ref.shape` is refused (only
-`plasma(trace, j)` rebuilds a shape). What `GradientSmearing` calls (spec D10); EF9 and GA1
+`plasma(trace, j)` rebuilds a shape). What the volume average calls (`_spread_plasma`); EF9 and GA1
 assert the zero for the plain (non-widening) pass.
 
 Spec D8, A15.

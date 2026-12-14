@@ -35,7 +35,6 @@ const EFFECT_REGISTRY = Dict{String,Any}(
     "TemporalIRF" => TemporalIRF,
     "KSmearing" => KSmearing,
     "TabulatedKSmearing" => TabulatedKSmearing,
-    "GradientSmearing" => GradientSmearing,
     "WavelengthCalibration" => WavelengthCalibration,
     "Sensitivity" => Sensitivity,
     "Constant" => ConstantBackground,

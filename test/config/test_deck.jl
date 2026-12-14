@@ -335,7 +335,7 @@ end
         u_kms = 0.0
 
         [instrument]
-        gradient_smearing = { leaf = "plasma.electrons.e.T_eV", width = 10.0, nodes = 3 }
+        spectral_irf = { fwhm_nm = 0.5 }
 
         [fit]
         sigma = "supplied"
@@ -346,8 +346,6 @@ end
 
         @test deck.sections["geometry"]["k_model"] == "exact"
         @test deck.sections["plasma"]["electrons"]["e"]["shape"]["type"] == "SuperGaussian"
-        @test deck.sections["instrument"]["gradient_smearing"]["leaf"] ==
-              "plasma.electrons.e.T_eV"
 
         problem, optimizer, start = TRUST.build_problem(deck)
         @test problem.experiment.collection.k_model === :exact
@@ -710,12 +708,10 @@ end
 # Through chunk 3, `_resolve_bindings` (src/inversion/parameters.jl, D9) hardcoded `factor = 1.0`
 # for every `:effect` binding -- correct for the four instrument keys whose deck name already
 # equalled `parameters(effect)`'s own key, silently wrong for five others (deck.jl's box above
-# `_fill_option_fields`). Chunk 4's `_INSTRUMENT_BINDING` table (D9) closes that: every key but
-# one now converts correctly and binds. **`gradient_smearing.width` is the one exception** (D12):
-# its conversion factor is the smeared leaf's own, not a constant of the key, so it cannot live in
-# the table, and it is refused with a message that says why rather than the generic "takes a
-# string" fragment (this is the one row DK17 keeps). The other four rows this @testset used to
-# hold (spectral_irf, temporal_irf, wavelength_calibration, k_smearing) are deleted; BF4 and BF6
+# `_fill_option_fields`). Chunk 4's `_INSTRUMENT_BINDING` table (D9) closes that: every key
+# converts correctly and binds. `gradient_smearing`, the one key that could not, was removed with its
+# effect (Phase 4.Q): a deck that gives it is told what to write, the first half of DK17. The other
+# four rows this @testset used to hold (spectral_irf, temporal_irf, wavelength_calibration, k_smearing) are deleted; BF4 and BF6
 # (test/inversion/test_binding_factors.jl) cover them as positive rows. **DK17 keeps one positive
 # row of its own** (A19, amended 2026-09-23): the calibration offset deck must *build*
 # (`TRUST.build_problem`), not just `read_deck`, because a revert of the table lookup in
@@ -758,15 +754,16 @@ function _dk17_deck(datafile::AbstractString, instrument_line::AbstractString)
     """
 end
 
-@testset "DK17: gradient_smearing.width still refuses; the calibration offset now binds" begin
+@testset "DK17: the removed gradient_smearing key is refused; the calibration offset binds" begin
     mktempdir() do dir
         datafile = joinpath(dir, "data.jld2")
         _dk_write_streak(datafile)
 
         refused_path = joinpath(dir, "dk17_gradient_smearing.toml")
         write(refused_path, _dk17_deck(datafile,
-            "gradient_smearing = { leaf = \"plasma.electrons.e.T_eV\", width = \"x\" }"))
-        @test_throws "its conversion factor is the smeared leaf's own" read_deck(refused_path)
+            "gradient_smearing = { leaf = \"plasma.electrons.e.T_eV\", width = 10.0 }"))
+        @test_throws "\"instrument.gradient_smearing\" was removed; give a spread of plasma values across the " *
+                     "scattering volume in [fit.volume_gradient]" read_deck(refused_path)
 
         builds_path = joinpath(dir, "dk17_wavelength_calibration.toml")
         write(builds_path, _dk17_deck(datafile, "wavelength_calibration = { lambda_offset_nm = \"x\" }"))

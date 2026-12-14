@@ -27,7 +27,7 @@ the fast suite checks every registered shape's own parameter derivative against 
 Phase 2 is complete: time and the instrument. A `PlasmaTrace` carries a template plasma, a named
 time axis and a table of per-bin values for the leaves declared time-varying, and materializes
 the plasma at any bin without allocating; an `Experiment` adds the detector axes and a chain of
-instrument effects — aperture and gradient smearing and a probe-wavelength offset inside the
+instrument effects — aperture smearing and a probe-wavelength offset inside the
 per-bin kernel, then spectral and temporal instrument functions, gain and backgrounds after it —
 and `measure` returns the streak on the detector axes, evaluated across all available threads
 with per-task caches and bitwise identical to the serial result. Measured streaks are read and
@@ -285,7 +285,7 @@ fit's χ²/n from 19 to 1.06; the first and last bins, held at one value over ha
 noise low enough to see the difference. It is off without the table, cannot stand beside a temporal response, and costs about
 `substeps` times the spectrum evaluations. `docs/derivations/time_bin_integration.md`.
 
-**Phase 4.Q (a spread of plasma values across the scattering volume).** The plasma need not be the same across the volume a
+**Phase 4.Q (a spread of plasma values across the scattering volume) is complete.** The plasma need not be the same across the volume a
 spectrum comes from. A deck table, `[fit.volume_gradient]`, averages the model over `samples` points (9 by default) of one
 coordinate across it, about which the density, a temperature or a flow is spread by a relative or an absolute half-range,
 fixed or fitted. On the synthetic streak of `examples/density_gradient.jl`, whose density is spread by 10 %, a fit without the
@@ -295,7 +295,8 @@ evaluations. **To fit a spread**: fit without it first and start the fit with it
 constants with the spread free, the example ended far from the truth); prefer a relative spread for a temperature or the
 density, with bounds such as (0, 0.9), since on an absolute spread's floor the spread and its value cannot be told apart;
 bound a fitted spread at zero from below and start it well above zero; expect that it may be weakly determined; and with
-`enabled = false` freeze a variable only the table uses. `docs/derivations/volume_gradient.md`.
+`enabled = false` freeze a variable only the table uses. The older `gradient_smearing` key and its effect are removed, and a
+deck that gives the key is told what to write. `docs/derivations/volume_gradient.md`.
 
 **Phase 5.A (the Hermite expansion) is complete.** A sixth velocity-distribution shape,
 `HermiteExpansion`, the Gram–Charlier series around the Maxwellian with four fittable coefficients `c3` to
