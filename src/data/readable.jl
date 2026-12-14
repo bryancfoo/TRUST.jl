@@ -58,6 +58,14 @@ time_bin_integration/: method and substeps. The model of this file is the spectr
 [bin_lo_ns, bin_hi_ns] at that many equally spaced times, the parameters linear in time between the fitted bins.
 """
 
+# Appended to the README of a fit whose model had a spread across the scattering volume, and of no other (Phase 4.Q),
+# after the integration's lines when both are there.
+const _READABLE_README_VOLUME = """
+volume_gradient/: samples, leaves, relative, floor_T_eV, floor_n_e_cm3. The model of this file is the spectrum
+averaged over that many points of one coordinate across the scattering volume, each leaf named spread about its
+value (relative 1: the spread is a fraction of it).
+"""
+
 """
     write_readable(path, result::FitResult, problem::AbstractFitProblem;
                    deck = nothing, laplace = nothing, scatter = nothing) -> path
@@ -73,6 +81,8 @@ and a unit it has no name for is written `"-"`); the time axis `t_ns` and each b
 and `weight`; `params/<name>`, `units/<name>` and `flags/<name>` for every variable and dependent, in
 the deck units `FitResult.values` already holds them in; the `fit/` summary; and, only when given,
 `time_bin_integration/` (`method` and `substeps`, only when the model was integrated, Phase 4.P),
+`volume_gradient/` (`samples`, `leaves`, `relative`, `floor_T_eV`, `floor_n_e_cm3`, only when the model had a spread
+across the scattering volume, Phase 4.Q),
 `laplace/` (`laplace`'s raw σ) and `scatter/` (`slice_scatter`'s windows, each with its own data and
 model, the per-bin quantiles and the held values, Phase 4.N spec D7). **The call rewrites the whole
 file**: opened with `"w"`, no append, no partial update.
@@ -132,10 +142,20 @@ function _write_readable(path::AbstractString, @nospecialize(result::FitResult),
     jldopen(path, "w") do f
         f["layout_version"] = READABLE_LAYOUT_VERSION
         b = first(result.experiments).integration
-        f["README"] = b === nothing ? _READABLE_README : _READABLE_README * _READABLE_README_INTEGRATION
+        g = first(result.experiments).volume_gradient
+        f["README"] = _READABLE_README * (b === nothing ? "" : _READABLE_README_INTEGRATION) *
+                      (g === nothing ? "" : _READABLE_README_VOLUME)
         if b !== nothing
             f["time_bin_integration/method"] = string(b.method)
             f["time_bin_integration/substeps"] = Int64(b.substeps)
+        end
+        if g !== nothing
+            paths = first(result.experiments).trace.paths
+            f["volume_gradient/samples"] = Int64(g.samples)
+            f["volume_gradient/leaves"] = String[string(_spread_leaf(paths[row])) for row in g.rows]
+            f["volume_gradient/relative"] = UInt8[r for r in g.relative]
+            f["volume_gradient/floor_T_eV"] = T_from_si(g.floor_T, :T_eV)
+            f["volume_gradient/floor_n_e_cm3"] = n_from_si(g.floor_n_e, :n_cm3)
         end
         f["source"] = String(source)
         (deck === nothing || isempty(deck)) || (f["deck"] = String(deck))

@@ -185,6 +185,11 @@ order. Written for every caller, with no keyword, since it is read off `result` 
 **`time_bin_integration/` (Phase 4.P), only when the fitted experiments carry one**: `method`, `substeps`, and the windows'
 edges `starts` and `ends` in s. The layout string does not change.
 
+**`volume_gradient/` (Phase 4.Q), only when the fitted experiments carry one**: `samples`, `leaves` (the SI paths of the
+spread leaves, in the trace's row order), `relative` (`UInt8`, `1` where the spread is a fraction of its leaf), and the two
+floors `floor_T_eV` and `floor_n_e_cm3`. The spreads' values are among `leaves/` and, when fitted, among `variables/`.
+The layout string does not change.
+
 **`stages` (Phase 4.F spec D7), only when given** (`fit(deck)` passes `_staged_fit`'s return for a
 deck with `procedure = "staged"`): `stages/names`, `stages/start` (the joint fit's start, in `y`),
 `stages/polish_decreases`, `stages/sources/variable` and `stages/sources/channel`, and, per stage,
@@ -428,6 +433,16 @@ function write_result(path::AbstractString, result::FitResult;
             f["time_bin_integration/ends"] = Vector{Float64}(b.ends)
         end
 
+        g = first(result.experiments).volume_gradient      # Phase 4.Q: only when the model had a spread
+        if g !== nothing
+            paths = first(result.experiments).trace.paths
+            f["volume_gradient/samples"] = Int64(g.samples)
+            f["volume_gradient/leaves"] = String[string(_spread_leaf(paths[row])) for row in g.rows]
+            f["volume_gradient/relative"] = UInt8[r for r in g.relative]
+            f["volume_gradient/floor_T_eV"] = T_from_si(g.floor_T, :T_eV)
+            f["volume_gradient/floor_n_e_cm3"] = n_from_si(g.floor_n_e, :n_cm3)
+        end
+
         # Phase 4.F spec D7: the staged procedure's stages, only when given (fit(deck) passes
         # _staged_fit's return for a staged deck).
         if stages !== nothing
@@ -481,7 +496,7 @@ end
 Reads a result written by `write_result`, returning plain arrays and strings, like `read_trace`'s
 own `:arrays` mode: `(; layout_version, meta, deck, axis_name, axis, axis_unit,
 axis_boundary_unit, variables, dependents, leaves, fit, trajectory, channels, scan, laplace,
-calibration_scan, scatter, stages, time_bin_integration)`. `variables` and `dependents` are `Dict{String,<:NamedTuple}` keyed by name;
+calibration_scan, scatter, stages, time_bin_integration, volume_gradient)`. `variables` and `dependents` are `Dict{String,<:NamedTuple}` keyed by name;
 `leaves` is `Dict{String,Vector{Float64}}` keyed by SI leaf path; `fit` and `trajectory` are
 `NamedTuple`s of the file's own `fit/*` and `trajectory/*` datasets; `channels` (D40) is a
 `Vector{<:NamedTuple}`, one per channel in channel order, each `(; name, weight, chi2, npixels,
@@ -514,6 +529,9 @@ name, in the same forms as `calibration_scan`'s.
 
 **`time_bin_integration` (Phase 4.P)**: `nothing` when the model was not integrated over its windows, else `(; method,
 substeps, starts, ends)`, the windows' edges in s.
+
+**`volume_gradient` (Phase 4.Q)**: `nothing` when the model had no spread across the volume, else `(; samples, leaves,
+relative, floor_T_eV, floor_n_e_cm3)`, as the file holds them.
 
 **`stages` (Phase 4.F spec D7)**: `nothing` when the file carries no `stages/*` group, else `(; names,
 start, polish_decreases, sources, channels)`, `sources` a `Dict{String,String}` from each fitted
@@ -686,6 +704,11 @@ function read_result(path::AbstractString)
             (method=f["time_bin_integration/method"], substeps=f["time_bin_integration/substeps"],
              starts=f["time_bin_integration/starts"], ends=f["time_bin_integration/ends"])
 
+        volume_gradient = !haskey(f, "volume_gradient") ? nothing :
+            (samples=f["volume_gradient/samples"], leaves=f["volume_gradient/leaves"],
+             relative=f["volume_gradient/relative"], floor_T_eV=f["volume_gradient/floor_T_eV"],
+             floor_n_e_cm3=f["volume_gradient/floor_n_e_cm3"])
+
         stages = nothing
         if haskey(f, "stages")
             records = Dict{String,Any}()
@@ -719,6 +742,6 @@ function read_result(path::AbstractString)
 
         return (; layout_version=version, meta, deck, axis_name, axis, axis_unit,
             axis_boundary_unit, variables, dependents, leaves, fit, trajectory, channels, scan,
-            laplace, calibration_scan, scatter, stages, time_bin_integration)
+            laplace, calibration_scan, scatter, stages, time_bin_integration, volume_gradient)
     end
 end

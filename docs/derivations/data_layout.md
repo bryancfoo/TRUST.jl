@@ -354,6 +354,13 @@ untouched.
 `time_bin_integration/ends` (the windows' edges, s, one per bin). The layout string does not change: a file without the group
 is what it was, and an older reader ignores it.
 
+**The spread across the scattering volume (Phase 4.Q).** An optional group, present only when the model had one:
+`volume_gradient/samples` (Int64), `volume_gradient/leaves` (the SI paths of the spread leaves, such as `electrons.e.T`, in
+the trace's row order), `volume_gradient/relative` (UInt8, 1 where the spread is a fraction of its leaf),
+`volume_gradient/floor_T_eV` and `volume_gradient/floor_n_e_cm3` (Float64). The spreads' values are among `leaves/`, under
+`volume_gradient.relative.<leaf>` or `volume_gradient.absolute.<leaf>`, and, when fitted, among `variables/`. The layout
+string does not change.
+
 ## 4. The deck's channel form, and the pooled axis (Step 4.A.3b, D40)
 
 **`trust-deck-2`, no further bump.** `read_deck` accepts two mutually exclusive forms of a deck.
@@ -566,6 +573,29 @@ clamped). Both tables are kept in the effective deck; the stage decks of a stage
 `slice_scatter` ignores `[fit.start]` and refuses `[fit.hold]`. New keys in `[fit]`, so not a
 deck-version bump.
 
+**`[fit.volume_gradient]`** (Phase 4.Q; `volume_gradient.md`): the spread of plasma values across the scattering volume.
+
+```toml
+[fit.volume_gradient]
+enabled = true            # default true when the table is present
+samples = 9               # an integer >= 1, default 9
+floor_T_eV = 1.0          # > 0, default 1.0
+floor_n_e_cm3 = 1.0e16    # > 0, default 1.0e16
+
+[fit.volume_gradient.spread]
+n_e_cm3            = { value = "dn", relative = true }
+"electrons.e.T_eV" = 0.1                                  # short for { value = 0.1, relative = true }
+"ions.D.u_kms"     = { value = 30.0, relative = false }
+```
+
+The keys of `spread` are those `[plasma]` uses, whole and in quotes: `n_e_cm3`, `n_e_m3`, or `electrons.<name>.` or
+`ions.<name>.` followed by `T_eV`, `T_keV`, `u_kms` or `u_ms`. `value` is a number or the name of a fitted variable or a
+dependent; an inline table gives both `value` and `relative`. **Refused** by `read_deck`: a key that is not such a leaf, a
+species `[plasma]` does not have, one leaf under two keys, a relative spread of a flow, a number that is not finite or, if
+relative, not inside (-1, 1), and an enabled table with no spread. With `enabled = false` the table is validated and not
+used. The table with its defaults filled in is in the effective deck. A variable on a relative spread needs bounds inside
+(-1, 1). New keys in `[fit]`, so not a deck-version bump.
+
 ## 5. The start layout, `trust-start-1` (Phase 4.I, Step 4.I.1, spec D5)
 
 A time axis and one series per variable name, the file a deck's `[fit.start]` or `[fit.hold]` may
@@ -763,6 +793,10 @@ with h5py.File("readable.h5", "r") as f:
 **The time-bin integration (Phase 4.P).** `time_bin_integration/method` and `/substeps`, and two more lines of `README`, only
 when the model was averaged over its windows, which are the file's own `bin_lo_ns` and `bin_hi_ns`. The layout string does not
 change.
+
+**The spread across the scattering volume (Phase 4.Q).** `volume_gradient/samples`, `/leaves`, `/relative`, `/floor_T_eV` and
+`/floor_n_e_cm3`, as in the result file (Section 3), and more lines of `README` after the integration's, only when the model
+had a spread. The layout string does not change.
 
 ## 7. The rename of 2026-10-18 and the `otis-` alias
 

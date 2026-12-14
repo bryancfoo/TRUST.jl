@@ -120,6 +120,10 @@ assembler special-cases this: the variable's theta index simply appears in both
 `kernel_global_idx` and `chain_global_idx`, and `jvp!`/`jtvp!` (Section 5) accumulate both
 lists independently into the same output, so the column is their sum by construction.
 
+With a spread across the scattering volume (`volume_gradient.md`) the dual pass calls the same average the forward model
+does, at the bin or at each node of a time-bin integration. A spread is a row of the trace, seeded as any other leaf's row
+is, and the block structure is unchanged: without an integration a bin depends on its own entries alone.
+
 ## 4. The chain globals' closed forms
 
 A chain global changes `M` at fixed `P` (it is a parameter of a chain-stage effect: an IRF's

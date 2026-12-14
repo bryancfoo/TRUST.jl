@@ -1,0 +1,64 @@
+# The synthetic streak of a plasma with a density spread across the scattering volume (examples/problems.jl,
+# density_gradient_problem), fitted with that spread. Run `julia --project=. examples/density_gradient.jl`, which writes
+# the streak this deck reads, fits it first without the spread and then, from that result, as this deck stands, and
+# prints both against the truth. This is the second of the two fits.
+
+deck_version = "trust-deck-2"
+
+[data]
+file = "runs/density_gradient_streak.jld2"
+
+[geometry]
+lambda_probe_nm = 263.25
+theta_deg = 60.0
+k_model = "exact"
+
+[fit.variables]
+logn = { bounds = [19.0, 20.3], init = 19.7, time_varying = true }
+T_e  = { bounds = [50.0, 2000.0], init = 300.0, time_varying = true }
+dn   = { bounds = [0.0, 0.5], init = 0.2 }
+
+[fit.dependent]
+ne_cm3 = "10^logn"
+
+# The model is the spectrum averaged over `samples` points across the scattering volume, the density spread about its
+# value by the fraction dn, here one number for the whole streak. enabled = false, or no table, gives one plasma a bin.
+[fit.volume_gradient]
+enabled = true
+samples = 9
+
+[fit.volume_gradient.spread]
+n_e_cm3 = { value = "dn", relative = true }
+
+# Start from the fit without the spread: started from the init values above with the spread free, the fit ends far from
+# the truth.
+[fit.start]
+file = "runs/density_gradient_first.jld2"
+variables = ["logn", "T_e"]
+
+[plasma]
+n_e_cm3 = "ne_cm3"
+
+[plasma.electrons.e]
+fraction = 1.0
+T_eV = "T_e"
+u_kms = 0.0
+shape = { type = "SuperGaussian", m = 2.3 }
+
+[plasma.ions.D]
+mass_amu = 2.014
+charge = 1
+fraction = 1.0
+T_eV = 100.0
+u_kms = 0.0
+
+[instrument]
+spectral_irf = { fwhm_nm = 0.5 }
+sensitivity = { scale = 1.0e-4 }
+background = [{ type = "Constant", level = 25.0 }]
+
+[optimizer]
+procedure = "levenberg_marquardt"
+
+[output]
+dir = "runs/density_gradient"

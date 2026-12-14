@@ -285,6 +285,18 @@ fit's χ²/n from 19 to 1.06; the first and last bins, held at one value over ha
 noise low enough to see the difference. It is off without the table, cannot stand beside a temporal response, and costs about
 `substeps` times the spectrum evaluations. `docs/derivations/time_bin_integration.md`.
 
+**Phase 4.Q (a spread of plasma values across the scattering volume).** The plasma need not be the same across the volume a
+spectrum comes from. A deck table, `[fit.volume_gradient]`, averages the model over `samples` points (9 by default) of one
+coordinate across it, about which the density, a temperature or a flow is spread by a relative or an absolute half-range,
+fixed or fitted. On the synthetic streak of `examples/density_gradient.jl`, whose density is spread by 10 %, a fit without the
+spread reads the electron temperature 3.8 % rms off and the density 1.6 %, at χ²/n 5.9; with it they are 0.08 % and 0.06 %
+off, χ²/n is 1.00, and the spread is found at 0.100. It is off without the table and costs about `samples` times the spectrum
+evaluations. **To fit a spread**: fit without it first and start the fit with it from that result (`[fit.start]`; started from
+constants with the spread free, the example ended far from the truth); prefer a relative spread for a temperature or the
+density, with bounds such as (0, 0.9), since on an absolute spread's floor the spread and its value cannot be told apart;
+bound a fitted spread at zero from below and start it well above zero; expect that it may be weakly determined; and with
+`enabled = false` freeze a variable only the table uses. `docs/derivations/volume_gradient.md`.
+
 **Phase 5.A (the Hermite expansion) is complete.** A sixth velocity-distribution shape,
 `HermiteExpansion`, the Gram–Charlier series around the Maxwellian with four fittable coefficients `c3` to
 `c6`: `shape = { type = "HermiteExpansion", c3 = "c3_e", c4 = "c4_e" }` fits the skew (skewness `12√2 c3`)

@@ -69,7 +69,9 @@ anyway).
 one-bin axis, so the decoupling into independent windows is exact only without one -- the same
 approximation OQ-24 item 3's "each detector slice fitted on its own" makes, stated and accepted
 for this phase, not corrected. **Nor is a window integrated over**: `[fit.time_bin_integration]` is left out of the window
-problems whatever the deck says (Phase 4.P), each fine window being fitted at its own averaged time.
+problems whatever the deck says (Phase 4.P), each fine window being fitted at its own averaged time. **A spread across the
+scattering volume is kept**: `[fit.volume_gradient]` is in every window problem, since the spread is part of what one
+spectrum looks like (Phase 4.Q). A spread fitted per bin is free in each window; a scalar one is held at the fit's value.
 
 **Each window's data and model** (Phase 4.M spec D13, [OQ-63](../../dev/open_questions.md#oq-63)
 item 5): the returned `ScatterResult` also keeps, per channel, column `j` of `data`, `sigma` and

@@ -120,13 +120,36 @@ function density_rise_problem(; nlambda=256, nt=768, rise_ns=0.1)
 end
 
 """
+    density_gradient_problem(; nlambda = 600, nt = 32)
+
+An electron plasma wave streak of a plasma that is not uniform across the scattering volume: a relative spread of 0.1 in
+the density about a value that rises from 3e19 to 8e19 cm^-3 around 1.23 ns, super-Gaussian electrons on deuterons, made
+with 33 samples across the volume. The problem Phase 4.Q's spread is for (`density_gradient.toml`). `nt` bins over 0 to
+3.2 ns, at their centres; `nlambda` wavelengths over 222 to 258 nm. The noise is `GaussianNoise`, 400 counts and 1.2
+times the square root of the signal.
+"""
+function density_gradient_problem(; nlambda=600, nt=32)
+    template = Plasma(n_e_cm3=3e19, electrons=(electrons(T_eV=250.0, f=SuperGaussian(2.3)),),
+        ions=(ion(name="D", mass_amu=2.014, charge=1, T_eV=100),))
+    n_e_of_t(t) = 3e19 + 5e19 / (1 + exp(-(t - 1.23) / 0.12))
+    Te_of_t(t) = 250 + 60 * t / 3.2
+    t_ns = [3.2 * (k - 0.5) / nt for k in 1:nt]
+    leaves = ("n_e_cm3" => n_e_of_t, "electrons.e.T_eV" => Te_of_t, "volume_gradient.relative.n_e" => (t -> 0.1))
+    trace = PlasmaTrace(template; t_ns=t_ns, leaves=leaves)
+    effects = (SpectralIRF(fwhm_nm=0.5), Sensitivity(scale=1.0e-4), ConstantBackground(level=25.0))
+    return (; name="density_gradient", trace, probe=ProbeBeam(lambda_probe_nm=263.25),
+        collection=Collection(theta_deg=60, k_model=:exact), lambda=collect(range(222e-9, 258e-9; length=nlambda)), effects,
+        noise=GaussianNoise(a=400.0, b=1.2), seed=20261213, leaves, volume_gradient=VolumeGradient(trace; samples=33))
+end
+
+"""
     build_experiment(problem) -> Experiment
 
 Builds the `Experiment` for one of the three problem `NamedTuple`s above.
 """
 function build_experiment(problem)
     return Experiment(trace=problem.trace, probe=problem.probe, collection=problem.collection,
-        lambda_m=problem.lambda, effects=problem.effects)
+        lambda_m=problem.lambda, effects=problem.effects, volume_gradient=get(problem, :volume_gradient, nothing))
 end
 
 """

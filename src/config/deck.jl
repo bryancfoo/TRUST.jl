@@ -456,7 +456,7 @@ const _FIT_VARIABLE_KEYS = ("bounds", "init", "time_varying", "vary", "interval"
 
 function _validate_fit_scalars(given::AbstractDict)
     _check_known_keys(given, (_FIT_SCALAR_KEYS..., "intervals", "variables", "dependent", "regions",
-        "start", "hold", "time_bin_integration"), "fit")
+        "start", "hold", "time_bin_integration", "volume_gradient"), "fit")
     sigma = get(given, "sigma", "supplied")
     sigma == "supplied" || throw(ArgumentError(
         "read_deck: \"fit.sigma\" must be \"supplied\"; sigma is frozen and supplied with the " *
@@ -487,6 +487,92 @@ function _validate_time_bin_integration(given)
     (substeps isa Integer && !(substeps isa Bool) && substeps >= 1) || throw(ArgumentError(
         "read_deck: \"$where_.substeps\" must be an integer >= 1; got $(repr(substeps))"))
     return Dict{String,Any}("enabled" => enabled, "method" => method, "substeps" => Int(substeps))
+end
+
+const _VOLUME_GRADIENT_KEYS = ("enabled", "samples", "floor_T_eV", "floor_n_e_cm3", "spread")
+const _SPREAD_ENTRY_KEYS = ("value", "relative")
+const _SPREAD_LEAF_KEYS = ("T_eV", "T_keV", "u_kms", "u_ms")
+
+# [fit.volume_gradient] (Phase 4.Q): nothing when the deck has no such table, else its five keys resolved, `spread` a
+# Dict from each key as written to Dict("value" => Float64 or _VarRef, "relative" => Bool). With enabled = false the
+# other keys are validated all the same, except that an empty or absent `spread` is then accepted. `plasma_section` is
+# the validated [plasma], for the species' names.
+_validate_volume_gradient(::Nothing, ::AbstractDict, ::AbstractSet{String}) = nothing
+function _validate_volume_gradient(given, plasma_section::AbstractDict, known_names::AbstractSet{String})
+    where_ = "fit.volume_gradient"
+    given isa AbstractDict || throw(ArgumentError("read_deck: \"$where_\" must be a table"))
+    _check_known_keys(given, _VOLUME_GRADIENT_KEYS, where_)
+    enabled = get(given, "enabled", true)
+    enabled isa Bool || throw(ArgumentError("read_deck: \"$where_.enabled\" must be true or false; got $(repr(enabled))"))
+    samples = get(given, "samples", 9)
+    (samples isa Integer && !(samples isa Bool) && samples >= 1) || throw(ArgumentError(
+        "read_deck: \"$where_.samples\" must be an integer >= 1; got $(repr(samples))"))
+    out = Dict{String,Any}("enabled" => enabled, "samples" => Int(samples))
+    for (key, default) in (("floor_T_eV", 1.0), ("floor_n_e_cm3", 1.0e16))
+        v = get(given, key, default)
+        (v isa Real && !(v isa Bool) && isfinite(v) && v > 0) || throw(ArgumentError(
+            "read_deck: \"$where_.$key\" must be a finite number > 0; got $(repr(v))"))
+        out[key] = Float64(v)
+    end
+    spread = get(given, "spread", Dict{String,Any}())
+    spread isa AbstractDict || throw(ArgumentError("read_deck: \"$where_.spread\" must be a table"))
+    (enabled && isempty(spread)) && throw(ArgumentError(
+        "read_deck: [fit.volume_gradient] is enabled but names no spread; add [fit.volume_gradient.spread]"))
+    # sorted, since a dictionary has no order and two runs of one deck must refuse the same key first
+    spread_keys = sort!(collect(String.(keys(spread))))
+    out["spread"] = Dict{String,Any}(
+        key => _validate_spread_entry(key, spread[key], plasma_section, known_names) for key in spread_keys)
+    leaf_key = Dict{String,String}()
+    for key in spread_keys
+        path = _leaf_si_path(key)[1]
+        haskey(leaf_key, path) && throw(ArgumentError(
+            "read_deck: [fit.volume_gradient.spread] names one leaf twice, as \"$(leaf_key[path])\" and \"$key\""))
+        leaf_key[path] = key
+    end
+    return out
+end
+
+function _validate_spread_entry(key::String, entry, plasma_section::AbstractDict, known_names::AbstractSet{String})
+    named = "read_deck: \"$key\" in [fit.volume_gradient.spread]"
+    # electrons.e.T_eV without quotes is three nested tables in TOML
+    ((key == "electrons" || key == "ions") && entry isa AbstractDict) && throw(ArgumentError(
+        "read_deck: \"fit.volume_gradient.spread\" has the key \"$key\"; a leaf's whole key goes in quotes: " *
+        "\"electrons.e.T_eV\" = { value = ..., relative = ... }"))
+    segs = String.(split(key, '.'))
+    last_seg = segs[end]
+    last_seg == "fraction" && throw(ArgumentError("$named: a fraction cannot be spread across the volume"))
+    last_seg == "charge" && throw(ArgumentError("$named: a charge cannot be spread across the volume"))
+    (last_seg == "shape" || any(s -> s == "f" || s == "shape", segs[3:end])) && throw(ArgumentError(
+        "$named: a shape parameter cannot be spread across the volume"))
+    is_density = key == "n_e_cm3" || key == "n_e_m3"
+    is_species = length(segs) == 3 && (segs[1] == "electrons" || segs[1] == "ions") && last_seg in _SPREAD_LEAF_KEYS
+    (is_density || is_species) || throw(ArgumentError(
+        "$named is not a leaf's key; expected n_e_cm3, n_e_m3, or electrons.<name> or ions.<name> followed by " *
+        "T_eV, T_keV, u_kms or u_ms"))
+    (is_species && !haskey(plasma_section[segs[1]], segs[2])) && throw(ArgumentError(
+        "$named names no species of [plasma]"))
+
+    if entry isa AbstractDict
+        section = "fit.volume_gradient.spread.$key"
+        _check_known_keys(entry, _SPREAD_ENTRY_KEYS, section)
+        (haskey(entry, "value") && haskey(entry, "relative")) || throw(ArgumentError(
+            "$named needs \"value\" and \"relative\""))
+        value, relative = entry["value"], entry["relative"]
+        relative isa Bool || throw(ArgumentError(
+            "$named: \"relative\" must be true or false; got $(repr(relative))"))
+    else
+        value, relative = entry, true     # a bare number or name is short for relative
+    end
+    (relative && (last_seg == "u_kms" || last_seg == "u_ms")) && throw(ArgumentError(
+        "$named: a flow cannot have a relative spread, since its value can be zero; " *
+        "write { value = ..., relative = false }"))
+    v = _fill_numeric_scalar(value, known_names, "fit.volume_gradient.spread.$key", "value", true)
+    if v isa Float64
+        isfinite(v) || throw(ArgumentError("$named: the spread must be finite; got $(repr(v))"))
+        (relative && abs(v) >= 1) && throw(ArgumentError(
+            "$named: a relative spread must be inside (-1, 1); got $(repr(v))"))
+    end
+    return Dict{String,Any}("value" => v, "relative" => relative)
 end
 
 function _validate_intervals_section(given::AbstractDict)
@@ -1332,6 +1418,9 @@ function read_deck(path::AbstractString)
 
     haskey(raw, "plasma") || throw(ArgumentError("read_deck: \"$path\" is missing section \"plasma\""))
     sections["plasma"] = _validate_plasma_section(raw["plasma"], known_names)
+    # Phase 4.Q: after [plasma], whose species the spreads name
+    sections["fit_volume_gradient"] = _validate_volume_gradient(get(fit_raw, "volume_gradient", nothing),
+        sections["plasma"], known_names)
 
     if is_channel_form
         for entry in channel_entries
@@ -1413,7 +1502,64 @@ function read_deck(path::AbstractString)
         end
     end
 
+    _warn_volume_floor_bounds(sections)
+
     return Deck(DECK_VERSION, sections)
+end
+
+_volume_gradient_enabled(s::AbstractDict) =
+    (t = get(s, "fit_volume_gradient", nothing); t !== nothing && t["enabled"])
+
+# The key and value [plasma] gives the leaf a spread's key names, under either spelling of its unit, else nothing.
+function _plasma_entry(plasma_section::AbstractDict, key::AbstractString)
+    segs = String.(split(key, '.'))
+    if length(segs) == 1
+        for k in ("n_e_cm3", "n_e_m3")
+            haskey(plasma_section, k) && return k, plasma_section[k]
+        end
+        return nothing
+    end
+    species = plasma_section[segs[1]][segs[2]]
+    path = _leaf_si_path(key)[1]
+    for k in keys(species)
+        full = "$(segs[1]).$(segs[2]).$k"
+        _leaf_si_path(full)[1] == path && return full, species[k]
+    end
+    return nothing
+end
+
+# The warning before the fit (Phase 4.Q): an absolute spread of a temperature or of n_e whose value and whose leaf are
+# two different fitted variables with bounds that reach the floor, where the model depends only on their sum. Each
+# bound is converted by its own key's factor. A dependent on either side is not checked, its range being unknown.
+# Never an error.
+function _warn_volume_floor_bounds(s::AbstractDict)
+    _volume_gradient_enabled(s) || return nothing
+    table = s["fit_volume_gradient"]
+    variables = s["fit_variables"]
+    hold = s["fit_hold"]
+    fitted(name) = haskey(variables, name) && variables[name]["vary"] && !(hold !== nothing && name in hold["variables"])
+    for key in sort!(collect(keys(table["spread"])))
+        entry = table["spread"][key]
+        value = entry["value"]
+        (entry["relative"] || !(value isa _VarRef) || !fitted(value.name)) && continue
+        path, factor = _leaf_si_path(key)
+        floor_key = path == "n_e" ? "floor_n_e_cm3" : endswith(path, ".T") ? "floor_T_eV" : nothing
+        floor_key === nothing && continue
+        leaf = _plasma_entry(s["plasma"], key)
+        leaf === nothing && continue
+        leaf_key, leaf_value = leaf
+        (leaf_value isa _VarRef && leaf_value.name != value.name && fitted(leaf_value.name)) || continue
+        floor_si = table[floor_key] *
+                   (floor_key == "floor_T_eV" ? ACCEPTED_UNITS.T.T_eV : ACCEPTED_UNITS.n_e.n_e_cm3)
+        x_lo = variables[leaf_value.name]["bounds"][1] * _leaf_si_path(leaf_key)[2]
+        d_max = maximum(abs, variables[value.name]["bounds"]) * factor
+        x_lo - d_max < floor_si || continue
+        @warn "read_deck: the bounds of \"$(leaf_value.name)\" and of its absolute spread \"$(value.name)\" ($key) " *
+              "let the value less its spread fall below the floor, $floor_key = $(table[floor_key]). There the model " *
+              "depends only on the sum of the two, and the fit cannot tell them apart. A relative spread, with " *
+              "bounds inside (0, 1), has no such range."
+    end
+    return nothing
 end
 
 # ------------------------------------------------------------------------------------------
@@ -1695,6 +1841,35 @@ function _build_integration(s::AbstractDict, regions::AbstractVector{AveragingRe
     return TimeBinIntegration(; t_s=axis, starts_s=starts, ends_s=ends, substeps=tbl["substeps"], method=Symbol(tbl["method"]))
 end
 
+_spread_row_key(key::AbstractString, relative::Bool) =
+    "volume_gradient." * (relative ? "relative." : "absolute.") * key
+
+# (leaves, bindings) of the deck's spreads (Phase 4.Q): per key of [fit.volume_gradient.spread], in sorted order, the
+# row's key and its values, the number or the named variable's or dependent's placeholder in every bin, and, for a
+# name, the binding name => row key. Both empty without the table or with enabled = false. The deck's unit suffix
+# stays on the row's key, and PlasmaTrace converts it.
+function _spread_rows(s::AbstractDict, vals::Dict{String,Float64}, nt::Int)
+    leaves = Pair{String,Vector{Float64}}[]
+    bindings = Pair{String,Any}[]
+    _volume_gradient_enabled(s) || return leaves, bindings
+    spread = s["fit_volume_gradient"]["spread"]
+    for key in sort!(collect(keys(spread)))
+        value = spread[key]["value"]
+        row = _spread_row_key(key, spread[key]["relative"])
+        push!(leaves, row => fill(value isa _VarRef ? vals[value.name] : value, nt))
+        value isa _VarRef && push!(bindings, value.name => row)
+    end
+    return leaves, bindings
+end
+
+# The deck's VolumeGradient over `trace`'s spread rows, or nothing without the table or with enabled = false.
+function _build_volume_gradient(s::AbstractDict, trace::PlasmaTrace)
+    _volume_gradient_enabled(s) || return nothing
+    t = s["fit_volume_gradient"]
+    return VolumeGradient(trace; samples=t["samples"], floor_T_eV=t["floor_T_eV"],
+        floor_n_e_cm3=t["floor_n_e_cm3"])
+end
+
 function _build_optimizer(section::AbstractDict)
     procedure = section["procedure"]
     # Phase 4.F spec D3: a staged deck's optimizer is its joint stage's, built from the same
@@ -1879,11 +2054,18 @@ function _assemble_problem(s::AbstractDict, chan_list::AbstractVector,
         effects_by_channel[c] = Tuple(effects)
     end
 
-    trace0 = PlasmaTrace(template; axis_name=:t, t_s=axis, leaves=())
+    # Phase 4.Q: each spread of [fit.volume_gradient] is a row of the trace, there before ParameterSpec is built and
+    # holding its number or its variable's placeholder, also when bound: outside a variable's interval a row keeps
+    # what it held.
+    spread_leaves, bindings_spread = _spread_rows(s, vals, length(axis))
+    bindings_plasma = vcat(bindings_plasma, bindings_spread)
+    trace0 = PlasmaTrace(template; axis_name=:t, t_s=axis, leaves=isempty(spread_leaves) ? () : spread_leaves)
     # The gain's key enters here, converted to the Symbol at the boundary (Phase 4.H spec D7, rule 7.3);
     # read_deck has filled its default, so every validated geometry carries it.
     integration = _build_integration(s, regions, axis)
-    expt0s = [Experiment(; trace=trace0, integration=integration, probe=chan_probe[c], collection=chan_collection[c],
+    volume_gradient = _build_volume_gradient(s, trace0)
+    expt0s = [Experiment(; trace=trace0, integration=integration, volume_gradient=volume_gradient,
+        probe=chan_probe[c], collection=chan_collection[c],
         lambda_m=chan_data[c].lambda, effects=effects_by_channel[c],
         gain=Symbol(chan_list[c]["geometry"]["gain"])) for c in 1:nchannels]
 
@@ -1925,9 +2107,10 @@ function _assemble_problem(s::AbstractDict, chan_list::AbstractVector,
     pspec = ParameterSpec(Tuple(expt0s); variables=vars, dependents=dep_pairs, intervals=ivals,
         bindings=vcat(bindings_plasma, bindings_instrument), axis_unit=axis_unit)
 
+    working_gradient = _build_volume_gradient(s, pspec.trace)     # one for every channel
     working = [Experiment(; trace=pspec.trace, probe=expt0s[c].probe, collection=expt0s[c].collection,
         lambda_m=expt0s[c].lambda, effects=expt0s[c].effects, prefactor=expt0s[c].prefactor,
-        integration=expt0s[c].integration,
+        integration=expt0s[c].integration, volume_gradient=working_gradient,
         gain=expt0s[c].gain) for c in 1:nchannels]
 
     regularizer = _build_regularizer(s["regularizer"], pspec)
@@ -2114,6 +2297,8 @@ function effective_deck(deck::Deck, problem::AbstractFitProblem, ::AbstractOptim
     s["fit_regions"] === nothing || (fit_out["regions"] = s["fit_regions"])
     get(s, "fit_time_bin_integration", nothing) === nothing ||
         (fit_out["time_bin_integration"] = s["fit_time_bin_integration"])
+    get(s, "fit_volume_gradient", nothing) === nothing ||
+        (fit_out["volume_gradient"] = s["fit_volume_gradient"])
     get(s, "fit_start", nothing) === nothing || (fit_out["start"] = s["fit_start"])
     get(s, "fit_hold", nothing) === nothing || (fit_out["hold"] = s["fit_hold"])
     out["fit"] = fit_out
@@ -2578,6 +2763,90 @@ function _warn_hermite_lobe(result::FitResult, label::AbstractString)
 end
 
 """
+    _volume_floor_entries(pspec::ParameterSpec, expt::Experiment) -> Vector{@NamedTuple{leaf::String, bin::Int}}
+
+Every spread of `expt`'s volume gradient that has a floor, at each bin where all of these hold (Phase 4.Q):
+`x - abs(d) < ε`, the kernel's own test, `x` the leaf's value in the plasma of that bin and `d` the spread's row
+there; the leaf's row and the spread's row are both bound; and at that bin the leaf depends on at least one fitted
+variable, the spread on at least one, and the two together on at least two different ones. A variable counts at a bin
+when it varies, is not held, and the bin is in its interval (a scalar counts everywhere). There the model depends only
+on the sum `x + abs(d)`, so the two are not determined separately; one variable behind both is determined and is not
+reported. A bin with a non-finite value is skipped. `leaf` is the spread leaf's SI path. Empty without a gradient.
+
+The bins are enough with a time-bin integration too: between two bins `x` and `d` are linear in time, so `x - abs(d)`
+is concave there and is smallest at one of the two, and across a gap it is a bin's own.
+"""
+function _volume_floor_entries(pspec::ParameterSpec, expt::Experiment)
+    entries = @NamedTuple{leaf::String, bin::Int}[]
+    g = expt.volume_gradient
+    g === nothing && return entries
+    tr = expt.trace
+    nvar = length(pspec.variables)
+    dep_vars = _dependent_variables(pspec)
+    # the variables behind every binding of the leaf at `path`
+    function behind(path)
+        out = Set{Int}()
+        for b in pspec.bindings
+            (b.kind === :leaf && b.path == path) || continue
+            union!(out, b.slot <= nvar ? (b.slot,) : dep_vars[b.slot-nvar])
+        end
+        return out
+    end
+    function counts(i, j)
+        v = pspec.variables[i]
+        return v.vary && v.held === nothing &&
+               (!v.time_varying || j in _interval_bins(v, pspec.intervals, nbins(tr)))
+    end
+    for (ref, row, floor) in zip(g.refs, g.rows, g.floors)
+        isfinite(floor) || continue
+        leaf = _spread_leaf(tr.paths[row])
+        of_leaf, of_spread = behind(leaf), behind(tr.paths[row])
+        (isempty(of_leaf) || isempty(of_spread)) && continue
+        for j in 1:nbins(tr)
+            all(isfinite, view(tr.values, :, j)) || continue
+            x_vars = Set(i for i in of_leaf if counts(i, j))
+            d_vars = Set(i for i in of_spread if counts(i, j))
+            (isempty(x_vars) || isempty(d_vars) || length(union(x_vars, d_vars)) < 2) && continue
+            _leaf_value(plasma(tr, j), ref) - abs(tr.values[row, j]) < floor || continue
+            push!(entries, (leaf=string(leaf), bin=j))
+        end
+    end
+    return entries
+end
+
+"""
+    _volume_floor_message(entries) -> String
+
+The text of `_warn_volume_floor`'s warning (Phase 4.Q): a first line with the reason, then one line per spread leaf
+with an entry, `"  electrons.e.T: bins 3, 5"` or `"bin 3"`.
+"""
+function _volume_floor_message(entries)
+    lines = String["fit: a fitted value less its absolute spread across the volume is below the floor at the bins " *
+                   "below, where the model depends only on their sum and the two are not determined separately " *
+                   "(the result is as fitted):"]
+    for leaf in unique(e.leaf for e in entries)
+        mine = [e.bin for e in entries if e.leaf == leaf]
+        push!(lines, "  $leaf: " * (length(mine) == 1 ? "bin " : "bins ") * join(mine, ", "))
+    end
+    return join(lines, "\n")
+end
+
+"""
+    _warn_volume_floor(result::FitResult) -> Vector{@NamedTuple{leaf::String, bin::Int}}
+
+One `@warn` when a fitted value less its fitted absolute spread across the volume is below the floor at some bin
+(`_volume_floor_entries`), naming the leaves and the bins; silent otherwise; returns the entries either way. A report,
+in the manner of `_warn_near_bound`: the fit, its `converged` and `status` and every dataset `write_result` writes are
+exactly as they would be without it. Called by `fit(deck)` after the near-bound warning. Never an error (Phase 4.Q).
+"""
+function _warn_volume_floor(result::FitResult)
+    entries = _volume_floor_entries(result.pspec, first(result.experiments))
+    isempty(entries) && return entries
+    @warn _volume_floor_message(entries) status = result.status converged = result.converged
+    return entries
+end
+
+"""
     _warn_iteration_cap(result::FitResult, label::AbstractString) -> Bool
 
 [OQ-59](../../dev/open_questions.md#oq-59) item 5 (Phase 4.I spec D25): one `@warn` when
@@ -2622,8 +2891,12 @@ fitted entry within `BOUND_PROXIMITY_TOL` of a bound (a variable and its bins, o
 when there is none, and `write_result` lists the same entries in `fit/near_bound_entries/*`. Neither
 changes the fit: its `theta`, `converged` and `status` are `solve`'s.
 
+**The floor under an absolute spread** (Phase 4.Q): after the saturation warning, `fit` calls
+`_warn_volume_floor(result)`, one warning when a fitted value less its fitted absolute spread across the volume is
+below the floor at some bin, naming the leaves and the bins; silent otherwise. It changes nothing.
+
 **The Hermite expansion's lobe** (Phase 5.A spec D10, [OQ-66](../../dev/open_questions.md#oq-66) item 4):
-after the saturation warning, `fit` calls `_warn_hermite_lobe(result, "the final fit")`, one warning when a
+after the floor's warning, `fit` calls `_warn_hermite_lobe(result, "the final fit")`, one warning when a
 fitted bin's `HermiteExpansion` is negative over more than `HERMITE_NEGATIVE_MASS_WARN` of the
 distribution, naming the species, the bins and the largest mass; silent otherwise. It changes nothing.
 
@@ -2674,6 +2947,7 @@ function fit(deck::Deck)
     decrease = _fit_gn_decrease(problem, result)
     _warn_fit_minimum(result, decrease, _near_bound_fraction(result))
     _warn_near_bound(result)
+    _warn_volume_floor(result)
     _warn_hermite_lobe(result, "the final fit")
     _warn_narrow_resonance(result)
     if staged !== nothing

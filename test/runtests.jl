@@ -197,6 +197,9 @@ _wanted(name::AbstractString) = isempty(_TRUST_TESTS_TOKENS) ||
     if _wanted("integration deck")
         @safetestset "integration deck" begin include("config/test_deck_integration.jl") end
     end
+    if _wanted("gradient deck")
+        @safetestset "gradient deck" begin include("config/test_deck_volume_gradient.jl") end
+    end
     if _wanted("pixel integration")
         @safetestset "pixel integration" begin include("instrument/test_pixel_integration.jl") end
     end

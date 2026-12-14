@@ -218,7 +218,8 @@ whole volume symmetrically. This package allows the combination and documents th
 inconsistency; it does not attempt to correct it. **Steady state is also assumed**: SRS grows in
 under a picosecond and SBS in a few picoseconds, both far shorter than a streak bin (tens of
 picoseconds), and absolute instability (as opposed to the convective gain modelled here) is
-assumed absent.
+assumed absent. The same holds beside a `VolumeGradient` (`volume_gradient.md`), which also weights the
+volume symmetrically.
 
 ## 8. The gain in the fit path
 

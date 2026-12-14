@@ -1,6 +1,6 @@
 # VolumeGradient: the model averaged over sample points of one coordinate across the scattering volume (Phase 4.Q,
-# OQ-74). The spreads themselves are rows of the trace; this type holds the sample count and which rows to read. The
-# average itself is _accumulate_volume! in measure.jl.
+# OQ-74; docs/derivations/volume_gradient.md). The spreads themselves are rows of the trace; this type holds the sample
+# count and which rows to read. The average itself is _accumulate_volume! in measure.jl.
 
 """
     VolumeGradient(trace::PlasmaTrace; samples::Integer = 9, floor_T_eV::Real = 1.0, floor_n_e_cm3::Real = 1.0e16)
@@ -37,7 +37,8 @@ so they are equally spaced over `[lo, hi]`, and a zero spread stays equal to no 
 The two branches meet at `x - |d| = ε`, where the model is continuous and its derivative is not. With a
 `TimeBinIntegration` the rule is applied at each node. A relative spread and a spread of a flow have no floor.
 
-Given to `Experiment` as `volume_gradient`, with the trace it was built from.
+Given to `Experiment` as `volume_gradient`, with the trace it was built from. `floor_T` and `floor_n_e` keep the two
+floors as given, in SI, whether or not a spread uses them. `docs/derivations/volume_gradient.md`.
 """
 struct VolumeGradient{N}
     samples::Int
@@ -45,6 +46,8 @@ struct VolumeGradient{N}
     rows::NTuple{N,Int}          # the row of the trace's values that holds each one's spread
     relative::NTuple{N,Bool}
     floors::NTuple{N,Float64}    # SI; -Inf where the spread has no floor
+    floor_T::Float64             # the floor_T_eV given, J
+    floor_n_e::Float64           # the floor_n_e_cm3 given, m^-3
 end
 
 # The segments of the leaf a spread's path spreads.
@@ -91,7 +94,7 @@ function VolumeGradient(trace::PlasmaTrace; samples::Integer=9, floor_T_eV::Real
     floor_T = Float64(floor_T_eV) * ACCEPTED_UNITS.T.T_eV
     floor_n_e = Float64(floor_n_e_cm3) * ACCEPTED_UNITS.n_e.n_e_cm3
     floors = map((ref, rel) -> _spread_floor(ref, rel, floor_T, floor_n_e), refs, relative)
-    return VolumeGradient{length(rows)}(Int(samples), refs, rows, relative, floors)
+    return VolumeGradient{length(rows)}(Int(samples), refs, rows, relative, floors, floor_T, floor_n_e)
 end
 
 function Base.show(io::IO, g::VolumeGradient{N}) where {N}

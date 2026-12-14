@@ -33,4 +33,5 @@ using Test
     @safetestset "Hermite (slow)" begin include("test_hermite.jl") end
     @safetestset "integration recovery (slow)" begin include("test_integration_recovery.jl") end
     @safetestset "volume gradient recovery (slow)" begin include("test_volume_gradient_recovery.jl") end
+    @safetestset "gradient deck (slow)" begin include("test_deck_volume_gradient.jl") end
 end
