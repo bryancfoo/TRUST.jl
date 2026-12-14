@@ -295,8 +295,10 @@ evaluations. **To fit a spread**: fit without it first and start the fit with it
 constants with the spread free, the example ended far from the truth); prefer a relative spread for a temperature or the
 density, with bounds such as (0, 0.9), since on an absolute spread's floor the spread and its value cannot be told apart;
 bound a fitted spread at zero from below and start it well above zero; expect that it may be weakly determined; and with
-`enabled = false` freeze a variable only the table uses. The older `gradient_smearing` key and its effect are removed, and a
-deck that gives the key is told what to write. `docs/derivations/volume_gradient.md`.
+`enabled = false` freeze a variable only the table uses. A dependent behind a relative spread is not range-checked: choose its
+variables' bounds so that it stays inside (-1, 1), since a fit can otherwise end outside that range without an error, or stop
+with one further out. The older `gradient_smearing` key and its effect are removed, and a deck that gives the key is told what
+to write. `docs/derivations/volume_gradient.md`.
 
 **Phase 5.A (the Hermite expansion) is complete.** A sixth velocity-distribution shape,
 `HermiteExpansion`, the Gram–Charlier series around the Maxwellian with four fittable coefficients `c3` to

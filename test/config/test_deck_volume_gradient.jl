@@ -1,5 +1,5 @@
 # Step 4.Q.3: [fit.volume_gradient], the warnings, the records and the recovery (Phase 4.Q; OQ-74). Gate "gradient
-# deck", rows GD1 to GD9 (GS1 and GS2 are in the slow tier). Synthetic data only: examples/problems.jl's
+# deck", rows GD1 to GD10 (GS1 and GS2 are in the slow tier). Synthetic data only: examples/problems.jl's
 # density_gradient_problem, cut down, and decks built from examples/density_gradient.toml.
 
 using Test
@@ -274,17 +274,21 @@ _gd_message(leaf, spread, key, floor) =
     "fall below the floor, $floor. There the model depends only on the sum of the two, and the fit cannot tell them " *
     "apart. A relative spread, with bounds inside (0, 1), has no such range."
 
+# A [fit.start] for the decks of GD5, which fit a spread; read_deck does not open the file. It names logn, since GD5 holds
+# T_e and dT in turn and a variable may not be both started and held.
+const _GD_SEEDED = "[fit.start]\nfile = \"first.jld2\"\nvariables = [\"logn\"]\n"
+
 @testset "GD5: the warning before the fit" begin
-    text = _gd_variables(_gd_text(_GD_ABSOLUTE), _GD_DT)
+    text = _gd_variables(_gd_text(_GD_ABSOLUTE * _GD_SEEDED), _GD_DT)
     @test_logs (:warn, _gd_message("T_e", "dT", "electrons.e.T_eV", "floor_T_eV = 1.0")) min_level=Base.CoreLogging.Warn _gd_deck(text)
     # a directly fitted density
-    density = replace(_gd_variables(_gd_text(_gd_spread("n_e_cm3 = { value = \"dne\", relative = false }")), """
+    density = replace(_gd_variables(_gd_text(_gd_spread("n_e_cm3 = { value = \"dne\", relative = false }") * _GD_SEEDED), """
         ne = { bounds = [1.0e19, 2.0e20], init = 5.0e19, time_varying = true }
         dne = { bounds = [0.0, 5.0e19], init = 1.0e19 }
         """), "n_e_cm3 = \"ne_cm3\"" => "n_e_cm3 = \"ne\"")
     @test_logs (:warn, _gd_message("ne", "dne", "n_e_cm3", "floor_n_e_cm3 = 1.0e16")) min_level=Base.CoreLogging.Warn _gd_deck(density)
     # each bound converted by its own key's factor: T_e in eV, its spread in keV
-    units = replace(_gd_variables(_gd_text(_GD_ABSOLUTE), replace(_GD_DT, "800.0" => "0.8", "100.0" => "0.1")),
+    units = replace(_gd_variables(_gd_text(_GD_ABSOLUTE * _GD_SEEDED), replace(_GD_DT, "800.0" => "0.8", "100.0" => "0.1")),
         "\"electrons.e.T_eV\" = { value = \"dT\"" => "\"electrons.e.T_keV\" = { value = \"dT\"")
     @test_logs (:warn, _gd_message("T_e", "dT", "electrons.e.T_keV", "floor_T_eV = 1.0")) min_level=Base.CoreLogging.Warn _gd_deck(units)
 
@@ -302,6 +306,52 @@ _gd_message(leaf, spread, key, floor) =
     )
     for quiet in silent
         @test quiet != text
+        @test_logs min_level=Base.CoreLogging.Warn _gd_deck(quiet)
+    end
+end
+
+_gd_no_start(names) =
+    "read_deck: the spread across the scattering volume is fitted ($names) and the deck has no [fit.start]. Started " *
+    "from the init values with the spread free, a fit can end far from the best one. Fit without the spread first " *
+    "(enabled = false in [fit.volume_gradient], and vary = false on a variable only the spread uses), then start this " *
+    "fit from that result with [fit.start]."
+
+@testset "GD10: a free spread with no start" begin
+    example = _gd_text(_GD_EXAMPLE_TABLE)
+    spread(lines) = _gd_text(_gd_spread(lines))
+    hold(name) = "[fit.hold]\nfile = \"held.jld2\"\nvariables = [\"$name\"]\n"
+
+    @test_logs (:warn, _gd_no_start("\"dn\"")) min_level=Base.CoreLogging.Warn _gd_deck(example)
+    flow = _gd_variables(spread("\"ions.D.u_kms\" = { value = \"du\", relative = false }"),
+        "du = { bounds = [0.0, 100.0], init = 30.0 }\n")
+    @test_logs (:warn, _gd_no_start("\"du\"")) min_level=Base.CoreLogging.Warn _gd_deck(flow)
+    # two variables, in the order of the keys of the spread table
+    two = _gd_variables(spread("n_e_cm3 = { value = \"dn\", relative = true }\n" *
+                               "\"electrons.e.T_eV\" = { value = \"w\", relative = true }"),
+        "w = { bounds = [0.0, 0.5], init = 0.2 }\n")
+    @test_logs (:warn, _gd_no_start("\"w\", \"dn\"")) min_level=Base.CoreLogging.Warn _gd_deck(two)
+    # one variable behind both leaves, named once
+    both = spread("n_e_cm3 = { value = \"dn\", relative = true }\n" *
+                  "\"electrons.e.T_eV\" = { value = \"dn\", relative = true }")
+    @test_logs (:warn, _gd_no_start("\"dn\"")) min_level=Base.CoreLogging.Warn _gd_deck(both)
+    # a hold is not a start
+    @test_logs (:warn, _gd_no_start("\"dn\"")) min_level=Base.CoreLogging.Warn _gd_deck(example * hold("logn"))
+    # beside the floor's warning, which comes first
+    floor = _gd_variables(_gd_text(_GD_ABSOLUTE), _GD_DT)
+    @test_logs((:warn, _gd_message("T_e", "dT", "electrons.e.T_eV", "floor_T_eV = 1.0")),
+        (:warn, _gd_no_start("\"dT\"")), min_level=Base.CoreLogging.Warn, _gd_deck(floor))
+
+    silent = (
+        example * _GD_SEEDED,
+        replace(example, "value = \"dn\"" => "value = 0.1"),                             # a fixed spread
+        _gd_frozen_dn(example),
+        example * hold("dn"),
+        _gd_dependents(replace(example, "value = \"dn\"" => "value = \"dd\""), "dd = \"0.5*dn\"\n"),
+        replace(example, "enabled = true" => "enabled = false"),
+        _GD_BASE,                                                                     # no table
+    )
+    for quiet in silent
+        @test quiet != example
         @test_logs min_level=Base.CoreLogging.Warn _gd_deck(quiet)
     end
 end

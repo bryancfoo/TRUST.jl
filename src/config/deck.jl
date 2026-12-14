@@ -1494,6 +1494,7 @@ function read_deck(path::AbstractString)
     end
 
     _warn_volume_floor_bounds(sections)
+    _warn_volume_no_start(sections)
 
     return Deck(DECK_VERSION, sections)
 end
@@ -1519,6 +1520,13 @@ function _plasma_entry(plasma_section::AbstractDict, key::AbstractString)
     return nothing
 end
 
+# A variable the fit moves: declared with vary true and not named by [fit.hold]. A dependent is not one.
+function _is_fitted_variable(s::AbstractDict, name::AbstractString)
+    variables = s["fit_variables"]
+    hold = s["fit_hold"]
+    return haskey(variables, name) && variables[name]["vary"] && !(hold !== nothing && name in hold["variables"])
+end
+
 # The warning before the fit (Phase 4.Q): an absolute spread of a temperature or of n_e whose value and whose leaf are
 # two different fitted variables with bounds that reach the floor, where the model depends only on their sum. Each
 # bound is converted by its own key's factor. A dependent on either side is not checked, its range being unknown.
@@ -1527,19 +1535,17 @@ function _warn_volume_floor_bounds(s::AbstractDict)
     _volume_gradient_enabled(s) || return nothing
     table = s["fit_volume_gradient"]
     variables = s["fit_variables"]
-    hold = s["fit_hold"]
-    fitted(name) = haskey(variables, name) && variables[name]["vary"] && !(hold !== nothing && name in hold["variables"])
     for key in sort!(collect(keys(table["spread"])))
         entry = table["spread"][key]
         value = entry["value"]
-        (entry["relative"] || !(value isa _VarRef) || !fitted(value.name)) && continue
+        (entry["relative"] || !(value isa _VarRef) || !_is_fitted_variable(s, value.name)) && continue
         path, factor = _leaf_si_path(key)
         floor_key = path == "n_e" ? "floor_n_e_cm3" : endswith(path, ".T") ? "floor_T_eV" : nothing
         floor_key === nothing && continue
         leaf = _plasma_entry(s["plasma"], key)
         leaf === nothing && continue
         leaf_key, leaf_value = leaf
-        (leaf_value isa _VarRef && leaf_value.name != value.name && fitted(leaf_value.name)) || continue
+        (leaf_value isa _VarRef && leaf_value.name != value.name && _is_fitted_variable(s, leaf_value.name)) || continue
         floor_si = table[floor_key] *
                    (floor_key == "floor_T_eV" ? ACCEPTED_UNITS.T.T_eV : ACCEPTED_UNITS.n_e.n_e_cm3)
         x_lo = variables[leaf_value.name]["bounds"][1] * _leaf_si_path(leaf_key)[2]
@@ -1550,6 +1556,23 @@ function _warn_volume_floor_bounds(s::AbstractDict)
               "depends only on the sum of the two, and the fit cannot tell them apart. A relative spread, with " *
               "bounds inside (0, 1), has no such range."
     end
+    return nothing
+end
+
+# A second warning before the fit (Phase 4.Q): a spread whose value is a fitted variable, relative or absolute and of
+# any leaf, in a deck without [fit.start]. A dependent as the value is not looked into. One warning a deck, naming
+# each variable once, in the order of the spread table's sorted keys. Never an error.
+function _warn_volume_no_start(s::AbstractDict)
+    (_volume_gradient_enabled(s) && s["fit_start"] === nothing) || return nothing
+    spread = s["fit_volume_gradient"]["spread"]
+    bound = (spread[key]["value"] for key in sort!(collect(keys(spread))))
+    fitted = unique(String[v.name for v in bound if v isa _VarRef && _is_fitted_variable(s, v.name)])
+    isempty(fitted) && return nothing
+    list = join(("\"$name\"" for name in fitted), ", ")
+    @warn "read_deck: the spread across the scattering volume is fitted ($list) and the deck has no [fit.start]. " *
+          "Started from the init values with the spread free, a fit can end far from the best one. Fit without the " *
+          "spread first (enabled = false in [fit.volume_gradient], and vary = false on a variable only the spread " *
+          "uses), then start this fit from that result with [fit.start]."
     return nothing
 end
 

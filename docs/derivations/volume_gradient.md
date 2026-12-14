@@ -112,7 +112,7 @@ the trace the rows and `Experiment` a `VolumeGradient(trace)`.
 
 1. **Fit without the spread first**, and start the fit with it from that result (`[fit.start]`). On the example
    (`examples/density_gradient.toml`), starting everything from constants with the spread free ended far from the truth
-   each time it was tried.
+   each time it was tried. `read_deck` warns when a spread is a fitted variable and the deck has no `[fit.start]`.
 2. **Prefer a relative spread for a temperature or the density**, with bounds such as (0, 0.9): it keeps every sample
    positive and never meets the floor. On the floor an absolute spread and its value cannot be told apart, and the package
    warns.

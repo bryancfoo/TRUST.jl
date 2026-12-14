@@ -14,10 +14,10 @@
 order ([OQ-13](../../dev/open_questions.md#oq-13)):
 
 - **Group 1, inside the per-bin kernel**: effects that change what physics is evaluated rather
-  than acting on the streak — `KSmearing`, `WavelengthCalibration`. Any
-  number of these may be given; they run in the user's own relative order. `PixelIntegration`
-  (Section 7) is one more, at most one per chain, and always runs last of them, whatever the
-  order given. `TabulatedKSmearing` (Section 8) is another of the first kind, any number of them.
+  than acting on the streak — any number of `KSmearing` and at most one `WavelengthCalibration`.
+  They run in the user's own relative order. `PixelIntegration` (Section 7) is one more, at most
+  one per chain, and always runs last of them, whatever the order given. `TabulatedKSmearing`
+  (Section 8) is another of the first kind, any number of them.
 - **Group 2, after the per-bin loop, in this fixed order**: `SpectralIRF`, `TemporalIRF`,
   `Sensitivity`, then any number of backgrounds.
 

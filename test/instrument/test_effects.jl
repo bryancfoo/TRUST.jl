@@ -367,7 +367,7 @@ end
 end
 
 @testset "EF21: KSmearing's reconstruct is concretely typed under a dual (D25)" begin
-    d =ForwardDiff.Dual(0.02, 1.0)
+    d = ForwardDiff.Dual(0.02, 1.0)
     for n in (1, 3, 5, 7)
         eK = KSmearing(half_angle_deg=2.0, nodes=n)
         @inferred reconstruct(eK, (half_angle=d,))
@@ -489,11 +489,11 @@ end
 
 @testset "EF22: the effects' guards compare primal values (Phase 4.D spec D15)" begin
     for s in (1.0, -1.0)
-        # an admissible zero is admitted, whatever the seed (effects.jl :213, :228, :292, :316)
+        # an admissible zero is admitted, whatever the seed (KSmearing's constructor and its reconstruct)
         @test ForwardDiff.value(KSmearing(half_angle_rad=ForwardDiff.Dual(0.0, s)).half_angle) === 0.0
         @test ForwardDiff.value(reconstruct(KSmearing(half_angle_rad=0.0),
             (half_angle=ForwardDiff.Dual(0.0, s),)).half_angle) === 0.0
-        # an inadmissible zero is refused, whatever the seed (:485, :562, :569)
+        # an inadmissible zero is refused, whatever the seed (GaussianKernel, SpectralIRF, TemporalIRF)
         @test_throws "sigma must be strictly positive" TRUST.GaussianKernel(ForwardDiff.Dual(0.0, s))
         @test_throws "SpectralIRF: FWHM must be strictly positive" SpectralIRF(fwhm_m=ForwardDiff.Dual(0.0, s))
         @test_throws "TemporalIRF: FWHM must be strictly positive" TemporalIRF(fwhm_s=ForwardDiff.Dual(0.0, s))
