@@ -455,7 +455,8 @@ Resolve every `name => target` pair into a `Binding`, checking, in order: the na
 variable or dependent; a probe/collection key is refused naming `WavelengthCalibration`; the target leaf or
 effect parameter exists; for a leaf that is an ion's `charge`, the floor (a `FittedVariable` bound to
 it, fitted, frozen or held, needs a lower bound of at least 1; a dependent is not range-checked;
-Phase 4.J spec D15); the one-conversion-factor rule (D9); the scalar-instrument rule for an
+Phase 4.J spec D15); for a leaf that is a relative spread across the volume, the same way, both
+bounds inside (-1, 1) (Phase 4.Q spec D11); the one-conversion-factor rule (D9); the scalar-instrument rule for an
 `:effect` target (D9); the one-variable-per-leaf rule for a `:leaf` target (D9). `row` is left `0`
 for a leaf the trace does not yet tabulate; `ParameterSpec`'s constructor fills it in after the
 trace rebuild.
@@ -504,6 +505,13 @@ function _resolve_bindings(bindings_input, variables::Vector{FittedVariable},
                     "\"$name\" is bound to \"$si_path\" with lower bound $(variables[slot].lower), below 1: " *
                     "an ion's charge number is a finite real ≥ 1 (for a mixture of charge states it is " *
                     "⟨Z²⟩/⟨Z⟩), so a variable bound to a charge needs a lower bound of at least 1"))
+            end
+            # Phase 4.Q spec D11: nor may a variable bound to a relative spread reach -1 or 1, fitted, frozen or held
+            if _is_relative_spread(path.segments) && slot <= nvar &&
+               (variables[slot].lower <= -1 || variables[slot].upper >= 1)
+                throw(ArgumentError(
+                    "\"$name\" is bound to the relative spread \"$si_path\" with bounds " *
+                    "($(variables[slot].lower), $(variables[slot].upper)); they must lie inside (-1, 1)"))
             end
             unit_key = factor == 1.0 ? "" : String(split(key, '.')[end])
             _check_unit_factor!(name_factor, name, factor, unit_key)

@@ -198,7 +198,9 @@ Built with `JointFitProblem(channels; weights = ones(length(channels)), regulari
 `channels` a `Tuple` of `FitProblem`s. The constructor checks, in this order, each a loud error
 naming what failed: at least one channel; `length(weights) == length(channels)` and every weight
 finite and `> 0`; every channel's `pspec === channels[1].pspec`; `channels[c].channel == c`; every
-channel's own `regularizer === nothing`; the channels' `name`s distinct; `npixels > 0`.
+channel's own `regularizer === nothing`; every channel's experiment with the same time-bin
+integration and the same volume gradient (Phase 4.P, Phase 4.Q); the channels' `name`s distinct;
+`npixels > 0`.
 
 **A single-channel problem must not move a bit** (Pitfall 22): `FitProblem`'s own methods are
 never edited to accommodate this type, and every product below is exactly the single-channel code
@@ -254,6 +256,14 @@ function JointFitProblem(channels::Tuple{Vararg{FitProblem}};
     for (c, ch) in enumerate(channels)
         _same_integration(ch.experiment.integration, b) || throw(ArgumentError(
             "JointFitProblem: every channel must carry the same time-bin integration; channel $c (\"$(ch.name)\")'s " *
+            "differs from channel 1's"))
+    end
+
+    # Phase 4.Q spec D12: the channels see one plasma, so one spread across the volume; `===` compares the contents
+    g = channels[1].experiment.volume_gradient
+    for (c, ch) in enumerate(channels)
+        ch.experiment.volume_gradient === g || throw(ArgumentError(
+            "JointFitProblem: every channel must carry the same volume gradient; channel $c (\"$(ch.name)\")'s " *
             "differs from channel 1's"))
     end
 

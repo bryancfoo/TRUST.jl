@@ -38,9 +38,9 @@ const _VG_CONSTANT = Dict("ions.C.T_eV" => 200.0)
 _vg_spread_rows(case) = [key => d for (key, _, _, d) in case]
 
 function _vg_expt(rows=_VG_ROWS; t=_VG_T, samples=nothing, effects=_vg_chain(), template=_vg_template(),
-                  integration=nothing)
+                  integration=nothing, floors=(;))
     trace = PlasmaTrace(template; t_ns=t, leaves=rows)
-    g = samples === nothing ? nothing : VolumeGradient(trace; samples=samples)
+    g = samples === nothing ? nothing : VolumeGradient(trace; samples=samples, floors...)
     return Experiment(; trace=trace, probe=ProbeBeam(lambda_probe_nm=263.25),
         collection=Collection(theta_deg=60.0, k_model=:exact), lambda_m=_VG_LAMBDA, effects=effects,
         integration=integration, volume_gradient=g)
@@ -102,6 +102,20 @@ _vg_rel(A, B) = maximum(abs, A .- B) / maximum(abs, B)
     @test g.refs == (LeafRef(:n_e, 0, :n_e, false), LeafRef(:electrons, 1, :T, false), LeafRef(:ions, 1, :u, false))
     @test g.rows == (4, 5, 6)
     @test g.relative == (true, true, false)
+    @test g.floors == (-Inf, -Inf, -Inf)
+    # an absolute temperature's and density's floors, 1 eV and 1e16 cm⁻³ by default, in SI
+    absolute = PlasmaTrace(_vg_template(); t_ns=_VG_T,
+        leaves=["volume_gradient.absolute.electrons.e.T_eV" => 100 .* d, "volume_gradient.absolute.n_e_cm3" => 1e19 .* d])
+    a = VolumeGradient(absolute)
+    @test isapprox(a.floors[1], 1.602176634e-19; rtol=1e-15)
+    @test isapprox(a.floors[2], 1.0e22; rtol=1e-15)
+    k = VolumeGradient(absolute; floor_T_eV=2.5, floor_n_e_cm3=3.0e17)
+    @test isapprox(k.floors[1], 2.5 * 1.602176634e-19; rtol=1e-15)
+    @test isapprox(k.floors[2], 3.0e23; rtol=1e-15)
+    @test_throws "floor_T_eV must be finite and >= 0; got -1.0" VolumeGradient(absolute; floor_T_eV=-1.0)
+    @test_throws "floor_T_eV must be finite and >= 0; got NaN" VolumeGradient(absolute; floor_T_eV=NaN)
+    @test_throws "floor_n_e_cm3 must be finite and >= 0; got -1.0" VolumeGradient(absolute; floor_n_e_cm3=-1.0)
+    @test_throws "floor_n_e_cm3 must be finite and >= 0; got NaN" VolumeGradient(absolute; floor_n_e_cm3=NaN)
     @test sprint(show, g) == "VolumeGradient(samples=9, 3 spreads)"
     one_row(row; template=_vg_template()) = PlasmaTrace(template; t_ns=_VG_T, leaves=[row])
     @test sprint(show, VolumeGradient(one_row("volume_gradient.relative.n_e" => d); samples=3)) ==
@@ -344,5 +358,109 @@ end
 
     image = measure(u)
     data = StreakData(lambda_m=w.lambda, t_s=w.t, image=image, sigma=sigma(GaussianNoise(a=1.0, b=0.02), image))
-    @test_throws "until Step 4.Q.2" TRUST.jacobian(FitProblem(w, pspec, data), flatten(pspec))
+    @test TRUST.jacobian(FitProblem(w, pspec, data), flatten(pspec)) isa TRUST.FitJacobian
+end
+
+# VG9's cases: absolute spreads that reach zero or below, so that the floor acts (E: bins 1, 2, 4; F: 1, 3; G: 1, 4).
+const _VG_FLOORED = (
+    E=[("volume_gradient.absolute.n_e_cm3", "n_e_cm3", :absolute, [2.5, -4.0, 1.0, 7.0] .* 1e19)],
+    F=[("volume_gradient.absolute.electrons.e.T_eV", "electrons.e.T_eV", :absolute, [400.0, 50.0, -600.0, 60.0])],
+    G=[("volume_gradient.absolute.ions.D.T_eV", "ions.D.T_eV", :absolute, [250.0, 20.0, 30.0, -260.0])],
+)
+const _VG_H = vcat(_VG_FLOORED.E, _VG_FLOORED.F, _VG_FLOORED.G)
+# the default floors, in boundary units
+const _VG_FLOOR = Dict("n_e_cm3" => 1.0e16, "electrons.e.T_eV" => 1.0, "ions.D.T_eV" => 1.0)
+
+# The q-th of n samples of one leaf at one bin: x + d s_q, or, where x - |d| is below the floor, the q-th of n equally
+# spaced points over [min(x, floor), x + |d|], counted from the top when d < 0.
+function _vg_floored_sample(x, d, q, n, floor)
+    x - abs(d) >= floor && return x + d * (-1 + (2q - 1) / n)
+    lo, hi = min(x, floor), x + abs(d)
+    return lo + (hi - lo) * ((d < 0 ? n + 1 - q : q) - 0.5) / n
+end
+_vg_clipped_sample(x, d, q, n, floor) = max(x + d * (-1 + (2q - 1) / n), floor)
+
+# The rows, without any spread, of sample q of n: `values(key)` the leaf's per-column values, `spread(i)` spread i's.
+function _vg_floor_rows(case, q, n; values, spread, sample=_vg_floored_sample)
+    keys_ = first.(_VG_ROWS)
+    for (_, leaf, _, _) in case
+        leaf in keys_ || push!(keys_, leaf)
+    end
+    rows = Dict(key => values(key) for key in keys_)
+    for (i, (_, leaf, _, _)) in enumerate(case)
+        rows[leaf] = sample.(rows[leaf], spread(i), q, n, _VG_FLOOR[leaf])
+    end
+    return [key => rows[key] for key in keys_]
+end
+
+_vg_floor_value(key) = key == "ions.D.T_eV" ? fill(200.0, 4) : _vg_row(key)
+
+function _vg_floor_oracle(case, n; sample=_vg_floored_sample)
+    P = zeros(length(_VG_LAMBDA), length(_VG_T))
+    for q in 1:n
+        rows = _vg_floor_rows(case, q, n; values=_vg_floor_value, spread=i -> case[i][4], sample=sample)
+        P .+= ideal_streak(_vg_expt(rows)) ./ n
+    end
+    return P
+end
+
+function _vg_floor_window_oracle(case, Nm, n)
+    nodes = [(a + (m - 0.5) * (b - a) / Nm, k) for (k, (a, b)) in enumerate(zip(_VG_STARTS, _VG_ENDS)) for m in 1:Nm]
+    at_nodes(y) = [_vg_value(y, t, k) for (t, k) in nodes]
+    P = zeros(length(_VG_LAMBDA), length(_VG_T))
+    for q in 1:n
+        rows = _vg_floor_rows(case, q, n; values=key -> at_nodes(_vg_floor_value(key)),
+            spread=i -> at_nodes(case[i][4]))
+        F = ideal_streak(_vg_expt(rows; t=first.(nodes)))
+        for k in eachindex(_VG_T), m in 1:Nm
+            P[:, k] .+= F[:, (k-1)*Nm+m] ./ (Nm * n)
+        end
+    end
+    return P
+end
+
+_vg_bin1!(P, e, cache, node) = _bin_kernel!(P, e, 1, cache)
+
+@testset "VG9: the floors" begin
+    for (name, case) in pairs(merge(_VG_FLOORED, (H=_VG_H,))), n in (2, 5)
+        P = _vg_floor_oracle(case, n)
+        got = ideal_streak(_vg_case(case; samples=n))
+        @info "VG9: case $name, n = $n" rel=_vg_rel(got, P)
+        @test isapprox(got, P; rtol=1e-13)
+    end
+
+    P = _vg_floor_window_oracle(_VG_H, 2, 3)
+    got = ideal_streak(_vg_case(_VG_H; samples=3, integration=_vg_integration(2)))
+    @info "VG9: case H, N = 2, n = 3" rel=_vg_rel(got, P)
+    @test isapprox(got, P; rtol=1e-13)
+
+    # the samples are respaced, not clipped one by one onto the floor
+    for (name, case) in pairs(_VG_FLOORED)
+        got = ideal_streak(_vg_case(case; samples=5))
+        clipped = _vg_floor_oracle(case, 5; sample=_vg_clipped_sample)
+        @info "VG9: case $name against clipped samples" change=maximum(abs, got .- clipped) / maximum(got)
+        @test maximum(abs, got .- clipped) > 1e-2 * maximum(got)
+    end
+
+    flipped = [(k, l, kind, -d) for (k, l, kind, d) in _VG_H]
+    base = ideal_streak(_vg_case(_VG_H; samples=5))
+    other = ideal_streak(_vg_case(flipped; samples=5))
+    @info "VG9: every sign of H flipped" rel=_vg_rel(other, base)
+    @test isapprox(other, base; rtol=1e-13)
+
+    # a leaf below its floor with a zero spread is still no spread
+    cold = ["n_e_cm3" => _vg_row("n_e_cm3"), "electrons.e.T_eV" => fill(400.0, 4),
+        "ions.D.u_kms" => _vg_row("ions.D.u_kms")]
+    zero_spread = vcat(cold, ["volume_gradient.absolute.electrons.e.T_eV" => zeros(4)])
+    got = ideal_streak(_vg_expt(zero_spread; samples=5, floors=(floor_T_eV=500.0,)))
+    bare = ideal_streak(_vg_expt(cold))
+    @info "VG9: below the floor, zero spread" rel=_vg_rel(got, bare)
+    @test isapprox(got, bare; rtol=1e-13)
+
+    plain = _vg_case(_VG_H; samples=9, effects=())
+    for T in (Float64, _VG_DUAL)
+        bytes = _vg_allocated(_vg_bin1!, _vg_widened(plain, T), T)
+        @info "VG9: allocations, $(T === Float64 ? "Float64" : "duals")" bytes
+        @test bytes == 0
+    end
 end

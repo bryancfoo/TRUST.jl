@@ -234,13 +234,17 @@ end
 """
     _jacobian_bin!(block, kernel_globals, j, work_trace, vals, col_cache, pspec, nvar, G,
                    kernel_global_idx, kernel_global_of_var, kernel_effects0, kernel_bindings,
-                   probe0, collection0, lambda0, prefactor_flag, theta, gain = :none)
+                   probe0, collection0, lambda0, prefactor_flag, theta, gain = :none,
+                   volume_gradient = nothing)
 
 One bin's dual pass (D18): for each sweep, seed the bin's own entries and every kernel global
 into `vals` (through the logit, so the dual arithmetic carries `dx/dy` for free -- D3's
 `_dx_dy` is needed only for the chain globals, computed separately), evaluate the dependents,
 write the leaf rows for bin `j` into `work_trace`, rebuild the in-kernel effects that are bound,
 run the kernel, and split the result's partials into `block` and `kernel_globals[:, j, :]`.
+
+`volume_gradient` is the experiment's (Phase 4.Q), passed on to `_accumulate_volume!` with
+`work_trace`'s column `j`: a spread bound to a variable is a leaf row, seeded as any other.
 
 Written as its own named function (not a closure inside `foreach_bin!`'s do-block) so that the
 `@allocated` measurement of JT11 is behind a genuine function barrier consuming only what the
@@ -256,7 +260,7 @@ function _jacobian_bin!(block::AbstractMatrix{FT}, kernel_globals::AbstractArray
     work_trace, vals::Vector{DFT}, col_cache, pspec::ParameterSpec, nvar::Int, G::Int,
     kernel_global_idx::Vector{Int}, kernel_global_of_var::Vector{Int}, kernel_effects0::Tuple,
     kernel_bindings::Tuple, probe0, collection0, lambda0, prefactor_flag::Bool,
-    theta::AbstractVector{FT}, gain::Symbol=:none) where {FT,DFT<:ForwardDiff.Dual}
+    theta::AbstractVector{FT}, gain::Symbol=:none, volume_gradient=nothing) where {FT,DFT<:ForwardDiff.Dual}
     C = ForwardDiff.npartials(DFT)
     bj = pspec.bin_entries[j]
     bs = pspec.bin_slots[j]
@@ -279,8 +283,8 @@ function _jacobian_bin!(block::AbstractMatrix{FT}, kernel_globals::AbstractArray
         p = plasma(work_trace, j)
         col = col_cache.column
         fill!(col, zero(eltype(col)))
-        _accumulate!(col, p, probe0, collection0, lambda0, dual_kernel_effects, one(eltype(col)), prefactor_flag,
-            gain)
+        _accumulate_volume!(col, p, work_trace.values, j, volume_gradient, probe0, collection0, lambda0,
+            dual_kernel_effects, prefactor_flag, gain)
 
         @inbounds for k in 1:p_j
             pos = k
@@ -338,7 +342,8 @@ end
 # the slots' share, whose weight is 1 at every node, is in the own one.
 function _window_jacobian!(A::Array{FT,3}, k::Int, node, vals::Vector{DFT}, col_cache, values::AbstractMatrix{FT},
     b::TimeBinIntegration, leaves::Vector{Binding}, slots::Vector{Int}, slot_values::Vector{FT}, kernel_effects0::Tuple,
-    kernel_bindings::Tuple, probe, collection, lambda, prefactor_flag::Bool, gain::Symbol) where {FT,DFT<:ForwardDiff.Dual}
+    kernel_bindings::Tuple, probe, collection, lambda, prefactor_flag::Bool, gain::Symbol,
+    volume_gradient) where {FT,DFT<:ForwardDiff.Dual}
     C = ForwardDiff.npartials(DFT)
     Nr = length(leaves)
     Ns = Nr + length(slots)
@@ -357,7 +362,8 @@ function _window_jacobian!(A::Array{FT,3}, k::Int, node, vals::Vector{DFT}, col_
                 node.values[lb.row, 1] = _seed_dual(DFT, ForwardDiff.value(node.values[lb.row, 1]), i, lo)
             end
             fill!(col, zero(DFT))
-            _accumulate!(col, plasma(node, 1), probe, collection, lambda, effects, one(DFT), prefactor_flag, gain)
+            _accumulate_volume!(col, plasma(node, 1), node.values, 1, volume_gradient, probe, collection, lambda, effects,
+                prefactor_flag, gain)
             side = b.left[m, k] - k + 2
             f = b.fraction[m, k]
             @inbounds for i in (lo+1):min(lo + C, Ns)
@@ -437,7 +443,8 @@ function _run_windows!(blocks, previous_blocks, next_blocks, kernel_globals::Arr
     foreach_bin!(Nt, cache_factory; scheduler=scheduler) do k, cache
         node, vals, col_cache, A = cache
         _window_jacobian!(A, k, node, vals, col_cache, expt.trace.values, b, leaves, slots, slot_values,
-            kernel_effects0, kernel_bindings, expt.probe, expt.collection, expt.lambda, flag, expt.gain)
+            kernel_effects0, kernel_bindings, expt.probe, expt.collection, expt.lambda, flag, expt.gain,
+            expt.volume_gradient)
         _add_product!(blocks[k], A, 2, R[k], 1:Nr, 0)
         size(previous_blocks[k], 2) == 0 || _add_product!(previous_blocks[k], A, 1, R[k-1], 1:Nr, 0)
         size(next_blocks[k], 2) == 0 || _add_product!(next_blocks[k], A, 3, R[k+1], 1:Nr, 0)
@@ -748,9 +755,6 @@ Spec D17, D18, D19.
 """
 function jacobian(problem::FitProblem, theta::AbstractVector{FT};
     chunk::Integer=JACOBIAN_CHUNK) where {FT<:Real}
-    # the dual pass would leave the spread out and return a wrong derivative (Phase 4.Q; removed at Step 4.Q.2)
-    problem.experiment.volume_gradient === nothing || throw(ArgumentError(
-        "jacobian: an experiment with a volume gradient has no Jacobian until Step 4.Q.2"))
     pspec = problem.pspec
     nvar = length(pspec.variables)
     nt = nbins(pspec.trace)
@@ -800,6 +804,7 @@ function jacobian(problem::FitProblem, theta::AbstractVector{FT};
     probe0, collection0, lambda0 = expt.probe, expt.collection, expt.lambda
     prefactor_flag = _prefactor_flag(expt.prefactor)
     gain = expt.gain
+    volume_gradient = expt.volume_gradient
 
     previous_blocks, next_blocks = Matrix{FT}[], Matrix{FT}[]
     if expt.integration === nothing
@@ -810,7 +815,7 @@ function jacobian(problem::FitProblem, theta::AbstractVector{FT};
             work_trace, vals, col_cache = cache
             _jacobian_bin!(blocks[j], kernel_globals, j, work_trace, vals, col_cache, pspec, nvar, G,
                 kernel_global_idx, kernel_global_of_var, kernel_effects0, kernel_bindings,
-                probe0, collection0, lambda0, prefactor_flag, theta, gain)
+                probe0, collection0, lambda0, prefactor_flag, theta, gain, volume_gradient)
         end
     else
         previous_blocks, next_blocks = _integrated_blocks!(blocks, kernel_globals, expt, expt.integration, pspec,

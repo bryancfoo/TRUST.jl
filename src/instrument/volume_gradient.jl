@@ -3,7 +3,7 @@
 # average itself is _accumulate_volume! in measure.jl.
 
 """
-    VolumeGradient(trace::PlasmaTrace; samples::Integer = 9)
+    VolumeGradient(trace::PlasmaTrace; samples::Integer = 9, floor_T_eV::Real = 1.0, floor_n_e_cm3::Real = 1.0e16)
 
 A spread of plasma values across the scattering volume ([OQ-74](../../dev/open_questions.md#oq-74)): the ideal
 spectrum averaged over `n = samples` points of one coordinate `s` that every spread leaf shares,
@@ -22,8 +22,20 @@ A spread's values are rows of the trace, at the path `volume_gradient.relative.<
 `volume_gradient.absolute.<leaf>`; the constructor takes every such row, in row order. `samples` is the number of
 equally weighted points across a linear gradient. Flipping the sign of every spread gives the same model.
 
-A relative value must lie inside (-1, 1), and no leaf may have both a relative and an absolute row. An absolute
-spread that carries a temperature or a density to zero or below is not refused here.
+A relative value must lie inside (-1, 1), and no leaf may have both a relative and an absolute row. A
+`FittedVariable` bound directly to a relative spread has its bounds checked where the binding is resolved
+(`ParameterSpec`); a dependent bound to one does not.
+
+**The floor.** An absolute spread of a temperature or of `n_e` has a floor `ε`, `floor_T_eV` (one for every
+species) or `floor_n_e_cm3`, each finite and `>= 0`. Where `x - |d| >= ε` the samples are those above. Otherwise
+they are respaced, not clipped one by one:
+
+    lo = min(x, ε),   hi = x + |d|
+    x_q = lo + (hi - lo)(1 + sgn(d) s_q)/2,    sgn(d) = -1 for d < 0, else +1
+
+so they are equally spaced over `[lo, hi]`, and a zero spread stays equal to no spread for a leaf below the floor.
+The two branches meet at `x - |d| = ε`, where the model is continuous and its derivative is not. With a
+`TimeBinIntegration` the rule is applied at each node. A relative spread and a spread of a flow have no floor.
 
 Given to `Experiment` as `volume_gradient`, with the trace it was built from.
 """
@@ -32,6 +44,7 @@ struct VolumeGradient{N}
     refs::NTuple{N,LeafRef}      # the leaves that are spread
     rows::NTuple{N,Int}          # the row of the trace's values that holds each one's spread
     relative::NTuple{N,Bool}
+    floors::NTuple{N,Float64}    # SI; -Inf where the spread has no floor
 end
 
 # The segments of the leaf a spread's path spreads.
@@ -46,8 +59,19 @@ function _spread_plan(trace::PlasmaTrace)
     return refs, rows, relative
 end
 
-function VolumeGradient(trace::PlasmaTrace; samples::Integer=9)
+# The floor of one spread, in SI: the temperature's or the density's under an absolute spread of it, else -Inf.
+function _spread_floor(ref::LeafRef, relative::Bool, floor_T::Float64, floor_n_e::Float64)
+    relative && return -Inf
+    ref.set === :n_e && return floor_n_e
+    return ref.field === :T ? floor_T : -Inf
+end
+
+function VolumeGradient(trace::PlasmaTrace; samples::Integer=9, floor_T_eV::Real=1.0, floor_n_e_cm3::Real=1.0e16)
     samples >= 1 || throw(ArgumentError("VolumeGradient: samples must be >= 1; got $samples"))
+    (isfinite(floor_T_eV) && floor_T_eV >= 0) || throw(ArgumentError(
+        "VolumeGradient: floor_T_eV must be finite and >= 0; got $floor_T_eV"))
+    (isfinite(floor_n_e_cm3) && floor_n_e_cm3 >= 0) || throw(ArgumentError(
+        "VolumeGradient: floor_n_e_cm3 must be finite and >= 0; got $floor_n_e_cm3"))
     refs, rows, relative = _spread_plan(trace)
     isempty(rows) && throw(ArgumentError(
         "VolumeGradient: the trace holds no spread; add a row \"volume_gradient.relative.<leaf>\" or " *
@@ -64,7 +88,10 @@ function VolumeGradient(trace::PlasmaTrace; samples::Integer=9)
         (rel && abs(v) >= 1) && throw(ArgumentError(
             "VolumeGradient: \"$(string(trace.paths[row]))\" is $v at bin $j; a relative spread must be inside (-1, 1)"))
     end
-    return VolumeGradient{length(rows)}(Int(samples), refs, rows, relative)
+    floor_T = Float64(floor_T_eV) * ACCEPTED_UNITS.T.T_eV
+    floor_n_e = Float64(floor_n_e_cm3) * ACCEPTED_UNITS.n_e.n_e_cm3
+    floors = map((ref, rel) -> _spread_floor(ref, rel, floor_T, floor_n_e), refs, relative)
+    return VolumeGradient{length(rows)}(Int(samples), refs, rows, relative, floors)
 end
 
 function Base.show(io::IO, g::VolumeGradient{N}) where {N}

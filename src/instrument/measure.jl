@@ -151,22 +151,32 @@ function _accumulate_volume!(col, p, values, j, g::VolumeGradient, probe, collec
     w = one(eltype(col)) / g.samples
     for q in 1:g.samples
         s = -1 + (2q - 1) / g.samples
-        pq = _spread_plasma(p, values, j, s, g.refs, g.rows, g.relative)
+        pq = _spread_plasma(p, values, j, s, g.refs, g.rows, g.relative, g.floors)
         _accumulate!(col, pq, probe, collection, lambda, effects, w, first_order, gain)
     end
     return col
 end
 
-# `p` with every spread leaf at its value at the coordinate `s`. By recursion over the three tuples, as _accumulate!
+# `p` with every spread leaf at its value at the coordinate `s`. By recursion over the four tuples, as _accumulate!
 # walks the effects, so that nothing allocates. `ref` is the leaf's own, never the spread row's.
-_spread_plasma(p, values, j, s, ::Tuple{}, ::Tuple{}, ::Tuple{}) = p
-function _spread_plasma(p, values, j, s, refs::Tuple, rows::Tuple, relative::Tuple)
+_spread_plasma(p, values, j, s, ::Tuple{}, ::Tuple{}, ::Tuple{}, ::Tuple{}) = p
+function _spread_plasma(p, values, j, s, refs::Tuple, rows::Tuple, relative::Tuple, floors::Tuple)
     ref = first(refs)
     x = _leaf_value(p, ref)
     d = values[first(rows), j]
-    xq = first(relative) ? x * (1 + d * s) : x + d * s
+    xq = first(relative) ? x * (1 + d * s) : _absolute_sample(x, d, s, first(floors))
     return _spread_plasma(_with_leaf(p, ref, xq), values, j, s, Base.tail(refs), Base.tail(rows),
-        Base.tail(relative))
+        Base.tail(relative), Base.tail(floors))
+end
+
+# An absolute spread's sample at s: x + d s, or, where that range reaches below the floor ε (-Inf for no floor), the
+# samples respaced over [min(x, ε), x + |d|] (`VolumeGradient` states the rule). The test is written so that a NaN
+# takes the first branch.
+function _absolute_sample(x, d, s, ε)
+    x - abs(d) < ε || return x + d * s
+    lo = x < ε ? x : oftype(x, ε)
+    hi = x + abs(d)
+    return lo + (hi - lo) * (1 + (d < 0 ? -s : s)) / 2
 end
 
 """
