@@ -41,7 +41,15 @@ constructible by users," spec D11).
 species that stands for a mixture of charge states that is the equivalent single-state ion's density,
 below the mixture's own number density by ⟨Z⟩/(⟨Z²⟩/⟨Z⟩) ([OQ-60](../../dev/open_questions.md#oq-60)).
 
-`conventions.md` Section 4; spec D11; Phase 4.J spec D7.
+**`vth` (m/s) and `debye` (m)** are the thermal speed and the Debye length (`thermal_speed`,
+`debye_length`), computed once, by the one inner constructor, from the eight fields above after they
+are converted to `FT`, so that no wavelength of a spectrum computes them again (Phase O, Step O.2).
+The constructor takes the eight arguments the struct had before and fills the last two; the Debye
+length is computed first, so that a negative temperature fails with the number it failed with when
+`alpha` was the first to ask. A species built with `n = 0` has an infinite Debye length and a
+temperature that is NaN passes through, as before.
+
+`conventions.md` Section 4; spec D11; Phase 4.J spec D7; Phase O spec Step O.2 (D8).
 """
 struct Species{FT<:Real, F<:AbstractVelocityDistribution}
     name::String
@@ -52,6 +60,15 @@ struct Species{FT<:Real, F<:AbstractVelocityDistribution}
     f::F
     fraction::FT
     n::FT
+    vth::FT
+    debye::FT
+
+    function Species{FT,F}(name, mass, charge, u, T, f, fraction, n) where {FT<:Real, F<:AbstractVelocityDistribution}
+        mass_, charge_, u_, T_, fraction_, n_ = FT(mass), FT(charge), FT(u), FT(T), FT(fraction), FT(n)
+        debye = _debye_length(T_, n_, charge_)
+        vth = _thermal_speed(T_, mass_)
+        return new{FT,F}(name, mass_, charge_, u_, T_, f, fraction_, n_, vth, debye)
+    end
 end
 
 """

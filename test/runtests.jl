@@ -164,6 +164,9 @@ _wanted(name::AbstractString) = isempty(_TRUST_TESTS_TOKENS) ||
     if _wanted("instrument measure")
         @safetestset "instrument measure" begin include("instrument/test_measure.jl") end
     end
+    if _wanted("bin constants")
+        @safetestset "bin constants" begin include("instrument/test_bin_constants.jl") end
+    end
     if _wanted("time-bin integration")
         @safetestset "time-bin integration" begin include("instrument/test_time_bin_integration.jl") end
     end

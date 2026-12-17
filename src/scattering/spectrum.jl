@@ -173,6 +173,101 @@ function _spectrum_at(plasma::Plasma, probe::ProbeBeam, collection::Collection, 
 end
 
 """
+    _bin_constants(plasma::Plasma, probe::ProbeBeam, collection::Collection) -> NamedTuple
+
+The quantities `wavevector` and `_convective_gain` compute at every wavelength although they depend on the
+plasma, the probe and the collection alone, computed once, each by today's operation (Phase O, Step O.2):
+
+| field | formula |
+|---|---|
+| `omega_probe` | `_omega_probe(probe)` |
+| `omega_pe_sq`, `omega_pe` | `n_e e² / (ε₀ m_e)` and its square root |
+| `propagates` | `omega_probe > omega_pe` |
+| `k_i` | `√(ω_i² − ω_pe²) / c` where the probe propagates, else a zero of the same type (no square root of a negative number is taken, so that `wavevector`'s message can still be given) |
+| `k_i_sq`, `two_k_i` | `k_i²` and `2 k_i` |
+| `cos_theta`, `sin_theta`, `sin_half` | `cos θ`, `sin θ`, `sin(θ/2)` |
+| `pol` | `polarization_factor(probe, collection)` |
+| `L` | `probe.diameter / sin θ`, the gain length |
+
+Nothing here throws. The method of `_spectrum_at` that takes these constants checks everything at every
+wavelength and, where one fails, calls the public `wavevector` or `_convective_gain` to throw today's error.
+Called by the two innermost `_accumulate!` methods (`measure.jl`), from the plasma, probe and collection of
+the sample they are given, never from the bin's and never once for a streak.
+"""
+function _bin_constants(plasma::Plasma, probe::ProbeBeam, collection::Collection)
+    omega_probe = _omega_probe(probe)
+    omega_pe_sq = plasma.n_e * ELEMENTARY_CHARGE^2 / (VACUUM_PERMITTIVITY * ELECTRON_MASS)
+    omega_pe = sqrt(omega_pe_sq)
+    propagates = omega_probe > omega_pe
+    x = omega_probe^2 - omega_pe_sq
+    k_i = propagates ? sqrt(x) / SPEED_OF_LIGHT : zero(x / SPEED_OF_LIGHT)
+    theta = collection.theta
+    sin_theta = sin(theta)
+    return (omega_probe = omega_probe, omega_pe_sq = omega_pe_sq, omega_pe = omega_pe,
+            propagates = propagates, k_i = k_i, k_i_sq = k_i^2, two_k_i = 2 * k_i,
+            cos_theta = cos(theta), sin_theta = sin_theta, sin_half = sin(theta / 2),
+            pol = polarization_factor(probe, collection), L = probe.diameter / sin_theta)
+end
+
+"""
+    _spectrum_at(c, plasma::Plasma, probe::ProbeBeam, collection::Collection, lambda_s,
+                 first_order::Bool, gain::Symbol) -> Real
+
+`_spectrum_at` with the constants of the bin `c = _bin_constants(plasma, probe, collection)` handed in first:
+the same operations in the same order, `wavevector`'s and `_convective_gain`'s, minus what depends on the
+plasma, the probe and the collection alone. BC1 holds it `===` to the six-argument method, which stays as the
+reference. Every check is made at every wavelength, and where one fails the public `wavevector` or
+`_convective_gain` is called and throws its own message: the text is written once, there.
+
+`conventions.md` 1.8; `docs/derivations/spectrum.md`; Phase O spec Step O.2 (D9).
+"""
+function _spectrum_at(c, plasma::Plasma, probe::ProbeBeam, collection::Collection, lambda_s,
+                      first_order::Bool, gain::Symbol)
+    omega_s = 2π * SPEED_OF_LIGHT / lambda_s
+    omega = omega_s - c.omega_probe
+    # the probe's or the scattered light's cutoff: the public function throws
+    (c.propagates && omega_s > c.omega_pe) || return _spectrum_refused(plasma, probe, collection, lambda_s, gain)
+    k_s = sqrt(omega_s^2 - c.omega_pe_sq) / SPEED_OF_LIGHT
+    FTk = promote_type(typeof(c.k_i), typeof(k_s), typeof(collection.theta), typeof(probe.lambda))
+    if collection.k_model === :exact
+        k = FTk(sqrt(c.k_i_sq + k_s^2 - c.two_k_i * k_s * c.cos_theta))
+        iszero(_primal_value(k)) && return _spectrum_refused(plasma, probe, collection, lambda_s, gain)
+    else
+        iszero(_primal_value(c.sin_half)) && return _spectrum_refused(plasma, probe, collection, lambda_s, gain)
+        k = FTk(4π * c.sin_half / probe.lambda)
+    end
+    d = dielectric(plasma, k, omega)
+    S = spectral_density(plasma, k, omega, d)
+    g = _gain_with(c, gain, d, k, k_s, probe, collection)
+    return _prefactor(omega, c.omega_probe, first_order) * g * S * _wavelength_jacobian(lambda_s)
+end
+
+# Where `_spectrum_at` with constants meets a refusal of `wavevector`, the public function is called and throws
+# its message; it must throw, since the same checks made it get here.
+function _spectrum_refused(plasma, probe, collection, lambda_s, gain)
+    wavevector(probe, collection, lambda_s, plasma)
+    error("_spectrum_at: wavevector did not throw where the bin's constants said it must (a bug)")
+end
+
+# `_convective_gain` with the gain length and the polarization factor taken from the bin's constants. Where its
+# own checks would fail (a name, the intensity, the diameter, sin θ) the public function is called and throws.
+function _gain_with(c, gain::Symbol, d, k, k_s, probe::ProbeBeam, collection::Collection)
+    gain === :none && return one(real(d.chi_e))
+    if !(gain in (:convective, :weak)) || iszero(_primal_value(probe.a0_sq)) ||
+       iszero(_primal_value(probe.diameter)) || !(abs(c.sin_theta) >= SIN_THETA_MIN)
+        return _convective_gain(gain, d, k, k_s, probe, collection)
+    end
+    F_chi = d.chi_e * (d.epsilon - d.chi_e) / d.epsilon
+    gamma = -k^2 / (4 * k_s) * imag(F_chi) * probe.a0_sq * c.pol
+    gl = gamma * c.L
+    if gain === :convective
+        return abs(gl) < GAIN_SERIES_CUTOFF ? 1 + gl / 2 : expm1(gl) / gl
+    else
+        return exp(gl / 2)
+    end
+end
+
+"""
     spectrum!(P::AbstractVector, plasma::Plasma, probe::ProbeBeam, collection::Collection,
               lambda::AbstractVector; prefactor::Symbol = :first_order, gain::Symbol = :none) -> P
 

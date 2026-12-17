@@ -7,11 +7,17 @@
 
 The thermal speed `v_th = √(2T/m)`, **with the factor of two** (`conventions.md` 1.4): the one
 place this formula is written in the package. `sp` is a `Species` or a `SpeciesSpec`. `sp.T` is
-in J, `sp.mass` in kg; returns m/s.
+in J, `sp.mass` in kg; returns m/s. A `Species` holds it, computed once when it was built (its field
+`vth`); a `SpeciesSpec` computes it here.
 
 `conventions.md` 1.4; `docs/derivations/shapes.md`.
 """
-thermal_speed(sp::Union{Species,SpeciesSpec}) = sqrt(2 * sp.T / sp.mass)
+thermal_speed(sp::Species) = sp.vth
+thermal_speed(sp::SpeciesSpec) = _thermal_speed(sp.T, sp.mass)
+
+# The one place `√(2T/m)` is written: `Species`' constructor and `thermal_speed(::SpeciesSpec)` both call it,
+# with plain numbers (Phase O, Step O.2).
+_thermal_speed(T, mass) = sqrt(2 * T / mass)
 
 """
     plasma_frequency(sp::Species) -> FT
@@ -28,11 +34,16 @@ plasma_frequency(sp::Species) = sqrt(sp.n * (sp.charge * ELEMENTARY_CHARGE)^2 / 
     debye_length(sp::Species) -> FT
 
 The species Debye length `λ_D = √(ε₀ T / (n q²))`, with `q = charge·e`, `charge` a real number since
-Phase 4.J. `sp.T` is in J, `sp.n` in m⁻³; returns m.
+Phase 4.J. `sp.T` is in J, `sp.n` in m⁻³; returns m. Held by the `Species`, computed once when it was
+built (its field `debye`).
 
 `conventions.md` 1.6.
 """
-debye_length(sp::Species) = sqrt(VACUUM_PERMITTIVITY * sp.T / (sp.n * (sp.charge * ELEMENTARY_CHARGE)^2))
+debye_length(sp::Species) = sp.debye
+
+# The one place `√(ε₀T/(nq²))` is written, `Species`' constructor being its one caller, with plain numbers
+# (Phase O, Step O.2).
+_debye_length(T, n, charge) = sqrt(VACUUM_PERMITTIVITY * T / (n * (charge * ELEMENTARY_CHARGE)^2))
 
 """
     alpha(sp::Species, k) -> FT

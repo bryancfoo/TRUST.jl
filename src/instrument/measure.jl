@@ -206,8 +206,9 @@ end
 # written before Phase 4.H (PI3's) keeps today's model; no call in src/ leaves it out.
 function _accumulate!(col, p, probe, collection, lambda, ::Tuple{}, w, first_order,
                       gain::Symbol=:none)
+    c = _bin_constants(p, probe, collection)   # Phase O, Step O.2: of this sample's plasma, probe and collection
     @inbounds for l in eachindex(lambda)
-        col[l] += w * _spectrum_at(p, probe, collection, lambda[l], first_order, gain)
+        col[l] += w * _spectrum_at(c, p, probe, collection, lambda[l], first_order, gain)
     end
     return col
 end
@@ -232,10 +233,11 @@ function _accumulate!(col, p, probe, collection, lambda, effects::Tuple{PixelInt
     N = effects[1].subsamples
     N == 1 && return _accumulate!(col, p, probe, collection, lambda, (), w, first_order, gain)
     wq = w * (1.0 / N)
+    bc = _bin_constants(p, probe, collection)   # Phase O, Step O.2: once, before the sub-sample loops
     @inbounds for i in 1:N
         c = (i - (N + 1) / 2) / N
         for l in eachindex(lambda)
-            col[l] += wq * _spectrum_at(p, probe, collection, _subsample_lambda(lambda, l, c), first_order,
+            col[l] += wq * _spectrum_at(bc, p, probe, collection, _subsample_lambda(lambda, l, c), first_order,
                 gain)
         end
     end

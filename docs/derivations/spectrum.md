@@ -75,7 +75,11 @@ This is applied **once**, inside `_spectrum_at`, and is its own function precise
 test can divide it back out (`conventions.md` 5.7) — every benchmark below that compares against
 a Sheffield formula written per unit *frequency* (Eq. 4.5.1, Eq. 5.4.10) does exactly that.
 Nowhere else in the package computes a Jacobian: `wavevector` returns `ω` directly from the two
-frequencies, never differentiated.
+frequencies, never differentiated. The loops over a bin's wavelengths (`_accumulate!` in `measure.jl`)
+call a form of `_spectrum_at` that takes the constants of the bin, computed once by `_bin_constants`
+(the probe's frequency and wavenumber, the cutoff, the angle's cosine and sines, the polarization factor, the
+gain length): the same operations in the same order, held equal to the form that computes them at every
+wavelength, bit for bit, by BC1.
 
 ## 3. Eq. 4.5.3, and the origin of its −3.5
 
