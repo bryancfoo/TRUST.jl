@@ -64,4 +64,7 @@ only place the shift and the `1/v_th` scaling are applied (`conventions.md` 1.5)
 
 `conventions.md` 1.4, 1.5; `docs/derivations/shapes.md`.
 """
-f_lab(sp::Union{Species,SpeciesSpec}, v) = sp.f((v - sp.u) / thermal_speed(sp)) / thermal_speed(sp)
+function f_lab(sp::Union{Species,SpeciesSpec}, v)
+    vth = thermal_speed(sp)
+    return sp.f((v - sp.u) / vth) / vth
+end

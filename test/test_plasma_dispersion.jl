@@ -201,3 +201,39 @@ end
     @test (@allocated _bench_Z(xi)) == 0
     @test (@allocated _bench_Zprime(xi)) == 0
 end
+
+import ForwardDiff
+
+# T14 (Phase O, Step O.1, A2): under a derivative `Z` and `Zprime` take the plain function's value
+# and the plain derivative's slope (`Zprime` for `Z`, `_Zpp` for `Zprime`), times the argument's
+# partials. The value is `===` the plain function's, the partials `==`. That the error function is
+# computed once, not again inside `Zprime` and `_Zpp`, must not change one bit of either.
+@testset "T14: dual Z and Zprime are the plain value and the plain slope" begin
+    DT = ForwardDiff.Dual{:T14,Float64,2}
+    P(a, b) = ForwardDiff.Partials{2,Float64}((a, b))
+    for x0 in (0.0, 0.3, -1.7, 4.2, 9.5)
+        p = P(0.7, -1.3)
+        xd = DT(x0, p)
+        for (f, g) in ((Z, Zprime), (Zprime, TRUST._Zpp))
+            v, s = f(x0), g(x0)
+            w = f(xd)
+            @test ForwardDiff.value(real(w)) === real(v)
+            @test ForwardDiff.value(imag(w)) === imag(v)
+            @test ForwardDiff.partials(real(w)) == real(s) * p
+            @test ForwardDiff.partials(imag(w)) == imag(s) * p
+        end
+    end
+    # complex: one partial on the real part, one on the imaginary part; the second partial is i
+    # times the derivative
+    for x0 in (0.3 + 0.2im, -1.7 + 0.01im, 4.2 - 0.3im)
+        xd = Complex(DT(real(x0), P(1.0, 0.0)), DT(imag(x0), P(0.0, 1.0)))
+        for (f, g) in ((Z, Zprime), (Zprime, TRUST._Zpp))
+            v, s = f(x0), g(x0)
+            w = f(xd)
+            @test ForwardDiff.value(real(w)) === real(v)
+            @test ForwardDiff.value(imag(w)) === imag(v)
+            @test ForwardDiff.partials(real(w)) == P(real(s), -imag(s))
+            @test ForwardDiff.partials(imag(w)) == P(imag(s), real(s))
+        end
+    end
+end

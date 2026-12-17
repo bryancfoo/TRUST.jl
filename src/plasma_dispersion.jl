@@ -33,7 +33,15 @@ computed from this analytic identity, never by numerical differencing.
 
 `conventions.md` 1.5; Sheffield Eqs. 5.2.5-5.2.6; `docs/derivations/plasma_dispersion.md`.
 """
-Zprime(xi::Number) = -2 * (one(xi) + xi * Z(xi))
+Zprime(xi::Number) = _Zprime_from(xi, Z(xi))
+
+# `Z'(ξ) = −2 (1 + ξ z)` for `z = Z(ξ)` already computed: the formula is written once, here, and the plain and
+# the dual methods of `Zprime` all take it (Phase O, Step O.1), so that the error function is computed once
+# per derivative and not again inside `Zprime` and `_Zpp`.
+_Zprime_from(xi, z) = -2 * (one(xi) + xi * z)
+
+# `Z''(ξ) = −2 (z + ξ z')` for `z = Z(ξ)` and `zp = Z'(ξ)` already computed; written once, as `_Zprime_from` is.
+_Zpp_from(xi, z, zp) = -2 * (z + xi * zp)
 
 """
     _Zpp(xi::Number) -> Complex
@@ -41,7 +49,10 @@ Zprime(xi::Number) = -2 * (one(xi) + xi * Z(xi))
 The second derivative `Z''(ξ) = −2 (Z(ξ) + ξ Z'(ξ))`, needed by the dual and ChainRules methods
 of `Zprime` (spec D7, D8).
 """
-_Zpp(xi::Number) = -2 * (Z(xi) + xi * Zprime(xi))
+function _Zpp(xi::Number)
+    z = Z(xi)
+    return _Zpp_from(xi, z, _Zprime_from(xi, z))
+end
 
 """
     _Zderiv(xi::Number, ::Val{K}) -> NTuple{K+1}
@@ -172,7 +183,7 @@ function Z(xi::ForwardDiff.Dual{Tg,V,N}) where {Tg,V,N}
     x0 = ForwardDiff.value(xi)
     p  = ForwardDiff.partials(xi)
     w  = Z(x0)
-    wp = Zprime(x0)
+    wp = _Zprime_from(x0, w)
     return Complex(
         ForwardDiff.Dual{Tg}(real(w), real(wp) * p),
         ForwardDiff.Dual{Tg}(imag(w), imag(wp) * p),
@@ -186,7 +197,7 @@ function Z(xi::Complex{ForwardDiff.Dual{Tg,V,N}}) where {Tg,V,N}
     pa = ForwardDiff.partials(a)
     pb = ForwardDiff.partials(b)
     w  = Z(x0)
-    wp = Zprime(x0)
+    wp = _Zprime_from(x0, w)
     re  = real(wp) * pa - imag(wp) * pb
     im_ = imag(wp) * pa + real(wp) * pb
     return Complex(
@@ -198,8 +209,9 @@ end
 function Zprime(xi::ForwardDiff.Dual{Tg,V,N}) where {Tg,V,N}
     x0 = ForwardDiff.value(xi)
     p  = ForwardDiff.partials(xi)
-    w  = Zprime(x0)
-    wp = _Zpp(x0)
+    z  = Z(x0)
+    w  = _Zprime_from(x0, z)
+    wp = _Zpp_from(x0, z, w)
     return Complex(
         ForwardDiff.Dual{Tg}(real(w), real(wp) * p),
         ForwardDiff.Dual{Tg}(imag(w), imag(wp) * p),
@@ -212,8 +224,9 @@ function Zprime(xi::Complex{ForwardDiff.Dual{Tg,V,N}}) where {Tg,V,N}
     x0 = complex(ForwardDiff.value(a), ForwardDiff.value(b))
     pa = ForwardDiff.partials(a)
     pb = ForwardDiff.partials(b)
-    w  = Zprime(x0)
-    wp = _Zpp(x0)
+    z  = Z(x0)
+    w  = _Zprime_from(x0, z)
+    wp = _Zpp_from(x0, z, w)
     re  = real(wp) * pa - imag(wp) * pb
     im_ = imag(wp) * pa + real(wp) * pb
     return Complex(

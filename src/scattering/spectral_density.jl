@@ -38,8 +38,9 @@ function spectral_density(plasma::Plasma, k, omega, d)
     ion_term = sum(sp -> (sp.charge^2 * sp.n / n_e) * f_lab(sp, v), plasma.ions;
                    init = zero(electron_term))
 
-    screened_electron = abs2(one(d.epsilon) - d.chi_e / d.epsilon)
-    screened_ion = abs2(d.chi_e / d.epsilon)
+    q = d.chi_e / d.epsilon
+    screened_electron = abs2(one(d.epsilon) - q)
+    screened_ion = abs2(q)
 
     return (2π / k) * (screened_electron * electron_term + screened_ion * ion_term)
 end

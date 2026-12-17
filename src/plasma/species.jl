@@ -198,6 +198,14 @@ function Base.getindex(s::SpeciesSet, nm::AbstractString)
 end
 
 Base.iterate(s::SpeciesSet, st...) = iterate(s.species, st...)
+
+# The sums over a set of species (`dielectric`, `spectral_density`) must not allocate when the set mixes
+# shape types: `sum(f, set)` walks the generic iterator above, which Julia cannot compile to a fixed type
+# there (Phase O, Step O.1). Both methods forward to the same left-to-right fold over the tuple inside, with
+# every keyword (`init`). `F` and `O` are there on purpose: without them Julia does not compile a special
+# version for the function it is given, and the sums allocate again.
+Base.mapreduce(f::F, op::O, s::SpeciesSet; kw...) where {F,O} = mapfoldl(f, op, s.species; kw...)
+Base.mapfoldl(f::F, op::O, s::SpeciesSet; kw...) where {F,O} = mapfoldl(f, op, s.species; kw...)
 Base.eltype(::Type{<:SpeciesSet{N,S}}) where {N,S} = eltype(S)
 Base.firstindex(s::SpeciesSet) = 1
 Base.lastindex(s::SpeciesSet) = length(s)

@@ -128,6 +128,9 @@ _wanted(name::AbstractString) = isempty(_TRUST_TESTS_TOKENS) ||
     if _wanted("spectral density")
         @safetestset "spectral density" begin include("scattering/test_spectral_density.jl") end
     end
+    if _wanted("mixed species")
+        @safetestset "mixed species" begin include("scattering/test_mixed_species.jl") end
+    end
     if _wanted("scattering geometry")
         @safetestset "scattering geometry" begin include("scattering/test_geometry.jl") end
     end

@@ -646,3 +646,29 @@ end
         @test_throws "m must be positive" SuperGaussian(ForwardDiff.Dual(0.0, s))
     end
 end
+
+using SpecialFunctions: gamma_inc
+
+# SG24 (Phase O, Step O.1, A5): the shape keeps Γ(2/m), which depends on the shape alone, in a field
+# `gamma_2m`, filled by every constructor path and copied by `_widen_shape`; the call reads it and
+# gives the number it gave when it computed Γ(2/m) itself.
+@testset "SG24: the stored Gamma(2/m)" begin
+    for m in (2.0, 2.5, 3.0, 4.6, 6.0)
+        @test SuperGaussian(m).gamma_2m === gamma(2 / m)
+        @test TRUST._sg_uncached(m).gamma_2m === gamma(2 / m)
+        md = ForwardDiff.Dual{:SG24}(m, 1.0)
+        want = gamma(2 / md)
+        for f in (SuperGaussian(md), TRUST._sg_uncached(md))
+            @test ForwardDiff.value(f.gamma_2m) === ForwardDiff.value(want)
+            @test ForwardDiff.partials(f.gamma_2m) == ForwardDiff.partials(want)
+        end
+        f = SuperGaussian(m)
+        fw = TRUST._widen_shape(f, ForwardDiff.Dual{:SG24,Float64,3})
+        @test ForwardDiff.value(fw.gamma_2m) === f.gamma_2m
+        @test all(iszero, ForwardDiff.partials(fw.gamma_2m))
+        for x in (0.4, 1.1, 2.3)
+            t = abs(x / f.x0)^m
+            @test f(x) === f.C * (gamma_inc(2 / m, t)[2] * gamma(2 / m))
+        end
+    end
+end

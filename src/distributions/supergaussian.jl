@@ -11,15 +11,16 @@ import ForwardDiff
 
 The 1-D marginal along k̂ of the isotropic 3-D super-Gaussian `F(v) ∝ exp(-|v/v_m|^m)`
 (PACM Eq. 26; foo2026 Eq. 12), **not** `exp(-|x|^m)`. Field `m` is the exponent; `x0` and `C` are
-the shape's own normalization constants `x₀(m)` and `C(m)` (spec D4), cached at construction so
-that the per-call quadrature reference does not recompute them at every quadrature node. `slice`
+the shape's own normalization constants `x₀(m)` and `C(m)` (spec D4), and `gamma_2m` is `Γ(2/m)`
+(Phase O, Step O.1), all cached at construction so that the per-call quadrature reference does not
+recompute them at every quadrature node and a call of the shape does not evaluate `Γ(2/m)` again. `slice`
 is the Cauchy table's ξ-coefficients at this shape's own `m` (Step 1.SG.2); at Step 1.SG.1 no
 table exists, so every `SuperGaussian` has `L = 0` and `slice = ()`. `dm_slice` is the m-partial
 table's `|x|`-coefficients at this shape's own `m` (Phase 3.C spec D6), present **only when `m`
 carries a `ForwardDiff.Dual`**: a plain `m` gives `LM = 0` and `dm_slice = ()`, so that the
 per-value-pass cost and the size of every Phase 1.SG/2/3 fixture (all plain- or fixed-`m`,
-`conventions.md` 8.11) are unchanged. All five fields share the element type `FT`, which follows
-`m`: a dual `m` gives dual `x0`, `C`, `slice` and `dm_slice`, all of the same tag, which is how
+`conventions.md` 8.11) are unchanged. All six fields share the element type `FT`, which follows
+`m`: a dual `m` gives dual `x0`, `C`, `gamma_2m`, `slice` and `dm_slice`, all of the same tag, which is how
 the value and both derivatives flow through a cached shape.
 
 `conventions.md` Section 4, Section 11; spec D3; Phase 3.C spec D6;
@@ -29,6 +30,7 @@ struct SuperGaussian{FT<:Real,L,LM} <: AbstractVelocityDistribution
     m::FT
     x0::FT
     C::FT
+    gamma_2m::FT
     slice::NTuple{L,FT}
     dm_slice::NTuple{LM,FT}
 end
@@ -121,8 +123,9 @@ function SuperGaussian(m::Real)
     m_p = FT(m)
     x0_p = FT(_sg_x0(m_p))
     C_p = FT(_sg_C(m_p))
+    gamma_2m_p = FT(gamma(2 / m_p))
     slice = _cheb_slice(SG_TABLE, m_p)
-    return SuperGaussian(m_p, x0_p, C_p, slice, ())
+    return SuperGaussian(m_p, x0_p, C_p, gamma_2m_p, slice, ())
 end
 
 """
@@ -144,9 +147,10 @@ function SuperGaussian(m::ForwardDiff.Dual)
     m_p = FT(m)
     x0_p = FT(_sg_x0(m_p))
     C_p = FT(_sg_C(m_p))
+    gamma_2m_p = FT(gamma(2 / m_p))
     slice = _cheb_slice(SG_TABLE, m_p)
     dm_slice = _cheb_slice(SG_DM_TABLE, m_p)
-    return SuperGaussian(m_p, x0_p, C_p, slice, dm_slice)
+    return SuperGaussian(m_p, x0_p, C_p, gamma_2m_p, slice, dm_slice)
 end
 
 """
@@ -174,7 +178,7 @@ function _sg_uncached(m::Real)
     x0 = _sg_x0(m)
     C = _sg_C(m)
     FT = promote_type(typeof(m), typeof(x0), typeof(C))
-    return SuperGaussian{FT,0,0}(FT(m), FT(x0), FT(C), (), ())
+    return SuperGaussian{FT,0,0}(FT(m), FT(x0), FT(C), FT(gamma(2 / m)), (), ())
 end
 
 """
@@ -203,8 +207,8 @@ The Phase 1.SG call body, moved here verbatim and otherwise unmodified at Phase 
 `SuperGaussian{FT,0,0}` (`_sg_call`'s dispatch below).
 """
 function _sg_call_generic(f::SuperGaussian, x::Real)
-    iszero(ForwardDiff.value(x)) && return f.C * gamma(2 / f.m) * one(x)
-    return f.C * _upper_gamma(2 / f.m, abs(x / f.x0)^f.m)
+    iszero(ForwardDiff.value(x)) && return f.C * f.gamma_2m * one(x)
+    return f.C * _upper_gamma(2 / f.m, abs(x / f.x0)^f.m, f.gamma_2m)
 end
 
 """
@@ -278,8 +282,9 @@ function _sg_call(f::SuperGaussian{D,L,LM}, x::Real) where {D<:ForwardDiff.Dual,
 
     x0v = ForwardDiff.value(f.x0)
     Cv = ForwardDiff.value(f.C)
+    gv = ForwardDiff.value(f.gamma_2m)
     xv = _primal_value(x)
-    val = iszero(xv) ? Cv * gamma(2 / m0) : Cv * _upper_gamma(2 / m0, (ax / x0v)^m0)
+    val = iszero(xv) ? Cv * gv : Cv * _upper_gamma(2 / m0, (ax / x0v)^m0, gv)
     dx = iszero(xv) ? zero(val) : -(m0 * Cv / x0v^2) * xv * exp(-(ax / x0v)^m0)
     dm = _cheb_table_eval(SG_DM_TABLE, f.dm_slice, ax)
     return val + dx * (x - xv) + dm * (f.m - m0)
@@ -431,13 +436,13 @@ Spec D14 (roadmap Step 3.1a, carried from [OQ-31](../../dev/open_questions.md#oq
 Phase 3.C spec D6.
 """
 _widen_shape(f::SuperGaussian{FT0,L,LM}, ::Type{FT}) where {FT0,L,LM,FT} =
-    SuperGaussian{FT,L,LM}(FT(f.m), FT(f.x0), FT(f.C),
+    SuperGaussian{FT,L,LM}(FT(f.m), FT(f.x0), FT(f.C), FT(f.gamma_2m),
                            NTuple{L,FT}(FT.(f.slice)), NTuple{LM,FT}(FT.(f.dm_slice)))
 
 """
     parameters(f::SuperGaussian) -> NamedTuple
 
-`(m = f.m,)`: the exponent alone, the shape's one fittable parameter. The cached `x0`, `C`,
+`(m = f.m,)`: the exponent alone, the shape's one fittable parameter. The cached `x0`, `C`, `gamma_2m`,
 `slice` and `dm_slice` are derived state, not parameters (spec D3).
 
 `conventions.md` Section 4.
@@ -537,6 +542,36 @@ end
 
 _upper_gamma(a::ForwardDiff.Dual, t::Real) = _upper_gamma(promote(a, t)...)
 _upper_gamma(a::ForwardDiff.Dual, t::ForwardDiff.Dual) = _upper_gamma(promote(a, t)...)
+
+"""
+    _upper_gamma(a, t, ga) -> Real
+
+`_upper_gamma(a, t)` with `ga = Γ(a)` handed in instead of computed: the super-Gaussian keeps Γ(2/m) in its
+field `gamma_2m`, since it depends on the shape alone (Phase O, Step O.1). The same five methods as the
+two-argument form, the same arithmetic in the same order; where a method takes the value of a dual `a` it
+takes the value of a dual `ga` with it, and the promoting methods promote `ga` along with `a` and `t`.
+The two-argument methods stay, since SG17 calls all five.
+"""
+_upper_gamma(a::Real, t::Real, ga::Real) = gamma_inc(a, t)[2] * ga
+
+function _upper_gamma(a::D, t::D, ga::D) where {D<:ForwardDiff.Dual}
+    a0 = ForwardDiff.value(a)
+    t0 = ForwardDiff.value(t)
+    v = _upper_gamma(a0, t0, ForwardDiff.value(ga))
+    da = iszero(ForwardDiff.partials(a)) ? zero(t0) : _dgamma_da(a0, t0)
+    dt = iszero(t0) ? zero(t0) : -t0^(a0 - 1) * exp(-t0)
+    return D(v, da * ForwardDiff.partials(a) + dt * ForwardDiff.partials(t))
+end
+
+function _upper_gamma(a::Real, t::D, ga::Real) where {D<:ForwardDiff.Dual}
+    t0 = ForwardDiff.value(t)
+    v = _upper_gamma(a, t0, ga)
+    dt = iszero(t0) ? zero(t0) : -t0^(a - 1) * exp(-t0)
+    return D(v, dt * ForwardDiff.partials(t))
+end
+
+_upper_gamma(a::ForwardDiff.Dual, t::Real, ga::Real) = _upper_gamma(promote(a, t, ga)...)
+_upper_gamma(a::ForwardDiff.Dual, t::ForwardDiff.Dual, ga::Real) = _upper_gamma(promote(a, t, ga)...)
 
 """
     _dgamma_da(a, t) -> Real
