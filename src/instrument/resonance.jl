@@ -52,7 +52,8 @@ drops the strongly damped crossing nearer the probe and every ion-acoustic one.
 λ_l`; the maximum `S*` of that grid; on each side the first grid point at or below `S*/2`, the
 half-maximum crossing interpolated linearly between it and its neighbour; the width the distance
 between the two crossings over `Δ`. A side that never falls to `S*/2` inside the grid gives `Inf`:
-the line is at least as wide as the grid, and not narrow.
+the line is at least as wide as the grid, and not narrow. Where the grid's maximum is not positive,
+the spectrum having underflowed to zero there, the width is `Inf` too.
 """
 function _epw_resonance_widths(p::Plasma, probe::ProbeBeam, collection::Collection,
                                lambda::AbstractVector, first_order::Bool, gain::Symbol=:none)
@@ -77,6 +78,10 @@ function _epw_resonance_widths(p::Plasma, probe::ProbeBeam, collection::Collecti
         grid = range(lo, hi; length=npts)
         S = [_spectrum_at(p, probe, collection, x, first_order, gain) for x in grid]
         kmax = argmax(S)
+        if !(S[kmax] > 0)
+            push!(widths, Inf)
+            continue
+        end
         half = S[kmax] / 2
         a = kmax
         while a > 1 && S[a] > half

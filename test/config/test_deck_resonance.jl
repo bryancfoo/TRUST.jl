@@ -110,3 +110,19 @@ end
         @test isempty(@test_logs min_level=Base.CoreLogging.Warn _warn_narrow_resonance(rmax))
     end
 end
+
+# ------------------------------------------------------------------------------------------
+# RW7: a spectrum that is zero across the resonance (Phase O, Step O.0)
+# ------------------------------------------------------------------------------------------
+
+@testset "RW7: a spectrum that is zero across the resonance" begin
+    p = Plasma(n_e_cm3=5.0e19, electrons=(electrons(T_eV=20.0, f=SuperGaussian(5.0)),),
+        ions=(ion(name="D", mass_amu=2.014, charge=1, T_eV=20.0),))
+    lam = collect(range(272.0e-9, 290.0e-9; length=64))
+    # the premise: the spectrum is exactly zero over pixels 17 to 34, which the fine grid spans, so the
+    # Inf below comes from a spectrum of zero and not from a wide line
+    S = spectrum(p, _RW_PROBE, _RW_COLL, lam; prefactor=:first_order, gain=:none)
+    @test all(iszero, S[17:34])
+    # one resonance, between pixels 25 and 26; its grid is zero throughout, and the width is Inf
+    @test _epw_resonance_widths(p, _RW_PROBE, _RW_COLL, lam, true) == [Inf]
+end
