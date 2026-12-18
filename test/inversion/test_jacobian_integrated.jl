@@ -239,3 +239,113 @@ end
     @test m.sigma <= 1e-5
     @test m.of_start <= 1e-12
 end
+
+# ------------------------------------------------------------------------------------------
+# WJ10, WJ11 and WJ13 (Phase O, Step O.7, spec Section 10): which rows of the trace the window pass differentiates, one
+# sweep or several, and the one case in which the digits may move (a shape's parameter or an ion's charge bound beside more
+# than eight rows and parameters).
+# ------------------------------------------------------------------------------------------
+
+# WJ10's spec: three bins, a super-Gaussian electron, ions D and C; T_e fitted, the rest held, three dependents.
+function _wj10_pspec(; fitted=String[])
+    template = Plasma(; n_e_cm3=3e19, electrons=[electrons(T_eV=400.0, f=SuperGaussian(3.0))],
+        ions=[ion(name="D", mass_amu=2.014, charge=1, T_eV=200.0, fraction=0.7),
+              ion(name="C", mass_amu=12.011, charge=4, T_eV=150.0, fraction=0.3)])
+    trace = PlasmaTrace(template; t_ns=[0.2, 0.7, 1.2])
+    expt = Experiment(; trace, probe=ProbeBeam(lambda_probe_nm=263.25), collection=Collection(theta_deg=60.0, k_model=:exact),
+        lambda_m=collect(range(262.9e-9, 263.6e-9; length=4)), effects=())
+    var(name, lo, hi, init) = FittedVariable(name; bounds=(lo, hi), init=init, time_varying=true, vary=name in fitted)
+    variables = [FittedVariable("T_e"; bounds=(100.0, 800.0), init=400.0, time_varying=true),
+        var("n", 1e19, 1e20, 3e19), var("m", 2.0, 5.0, 3.0), var("Z", 1.0, 6.0, 4.0), var("u", -300.0, 300.0, 20.0),
+        var("x", 0.01, 0.9, 0.3)]
+    dependents = ["T_i" => "0.5 * T_e", "T_c" => "100 + 10*t", "f" => "1 - x"]
+    bindings = Any["T_e" => "electrons.e.T_eV", "n" => "n_e_cm3", "m" => "electrons.e.f.m", "Z" => "ions.C.charge",
+        "u" => "ions.D.u_kms", "x" => "ions.C.fraction", "T_i" => "ions.D.T_eV", "T_c" => "ions.C.T_eV", "f" => "ions.D.fraction"]
+    return ParameterSpec((expt,); variables, dependents, bindings)
+end
+
+_wj10_rows(pspec) = sort!([join(pspec.trace.paths[b.row].segments, ".") for b in TRUST._window_leaves(pspec)])
+
+@testset "WJ10: which rows of the trace the window pass keeps" begin
+    # T_e fitted only: the temperatures of the electrons and of D (through T_i), and, fitted or not, the exponent and the charge
+    @test _wj10_rows(_wj10_pspec()) == ["electrons.e.T", "electrons.e.f.m", "ions.C.charge", "ions.D.T"]
+    @test _wj10_rows(_wj10_pspec(; fitted=["u"])) == ["electrons.e.T", "electrons.e.f.m", "ions.C.charge", "ions.D.T", "ions.D.u"]
+    @test _wj10_rows(_wj10_pspec(; fitted=["u", "x"])) ==
+          ["electrons.e.T", "electrons.e.f.m", "ions.C.charge", "ions.C.fraction", "ions.D.T", "ions.D.fraction", "ions.D.u"]
+    # one binding a row, in the order of the bindings; the rule reads the deck, never a value
+    leaves = TRUST._window_leaves(_wj10_pspec())
+    @test length(unique(b.row for b in leaves)) == length(leaves) == 4
+end
+
+# every number the same to the last bit, array by array (a vector of matrices, a matrix, a vector, nothing)
+_wj_same(a::AbstractArray{<:AbstractArray}, b) = size(a) == size(b) && all(_wj_same(x, y) for (x, y) in zip(a, b))
+_wj_same(a::AbstractArray, b) = size(a) == size(b) && all(x === y for (x, y) in zip(a, b))
+_wj_same(a, b) = a === b
+
+@testset "WJ11: several sweeps and one" begin
+    problem, theta = _wj_problem()
+    a = jacobian(problem, theta; chunk=1)      # the window pass takes its rows and parameters three at a time
+    b = jacobian(problem, theta)               # and all at once
+    for f in fieldnames(FitJacobian)
+        @test _wj_same(getfield(a, f), getfield(b, f))
+    end
+end
+
+# WJ13's fixture: exponents and charges bound beside more than eight rows. `exponent` and `charge` are :fitted or :held.
+function _ws_problem(; exponent::Symbol, charge::Symbol)
+    t = [0.2, 0.7, 1.2]
+    b = TimeBinIntegration(t_ns=t, starts_ns=[0.0, 0.5, 1.0], ends_ns=[0.4, 1.0, 1.4], substeps=2)
+    template = Plasma(; n_e_cm3=3e19, electrons=[electrons(T_eV=400.0, f=SuperGaussian(2.7))],
+        ions=[ion(name="D", mass_amu=2.014, charge=1, T_eV=200.0, fraction=0.7),
+              ion(name="C", mass_amu=12.011, charge=4.6, T_eV=150.0, fraction=0.3)])
+    trace = PlasmaTrace(template; t_ns=t)
+    expt = Experiment(; trace, probe=ProbeBeam(lambda_probe_nm=263.25), collection=Collection(theta_deg=60.0, k_model=:exact),
+        lambda_m=collect(range(262.8e-9, 263.7e-9; length=6)), integration=b,
+        effects=(WavelengthCalibration(lambda_offset_nm=0.01), Sensitivity(scale=1.0e-6), ConstantBackground(level=5.0)))
+    tv(name, lo, hi, init; vary=true) = FittedVariable(name; bounds=(lo, hi), init=init, time_varying=true, vary=vary)
+    variables = [tv("n", 1e19, 1e20, 3e19), tv("T_e", 100.0, 800.0, 400.0), tv("T_D", 50.0, 800.0, 200.0),
+        tv("u_D", -300.0, 300.0, 20.0), tv("T_C", 50.0, 800.0, 150.0), tv("u_C", -300.0, 300.0, -30.0),
+        tv("x", 0.01, 0.9, 0.3), tv("m", 2.0, 5.0, 2.7; vary=exponent === :fitted), tv("Z", 1.0, 6.0, 4.6; vary=charge === :fitted),
+        FittedVariable("dlam"; bounds=(-2e-10, 2e-10), init=1e-11)]
+    bindings = Any["n" => "n_e_cm3", "T_e" => "electrons.e.T_eV", "T_D" => "ions.D.T_eV", "u_D" => "ions.D.u_kms",
+        "T_C" => "ions.C.T_eV", "u_C" => "ions.C.u_kms", "x" => "ions.C.fraction", "m" => "electrons.e.f.m",
+        "Z" => "ions.C.charge", "f" => "ions.D.fraction", "dlam" => (channel=1, effect=1, field=:offset)]
+    pspec = ParameterSpec((expt,); variables, dependents=["f" => "1 - x"], bindings)
+    theta = flatten(pspec)
+    theta .+= 0.1 .* sin.(1.7 .* eachindex(theta))
+    w = Experiment(; trace=pspec.trace, probe=expt.probe, collection=expt.collection, lambda_m=expt.lambda, effects=expt.effects,
+        integration=b)
+    image = measure(unflatten(w, pspec, theta; channel=1))
+    data = StreakData(lambda_m=w.lambda, t_s=w.t, image=0.97 .* image, sigma=sqrt.(image .+ 1))
+    return FitProblem(w, pspec, data; channel=1, name="ws"), theta
+end
+
+# the largest change of an entry, over the largest entry of its block or matrix, over every field of two Jacobians
+function _ws_compare(a, b)
+    worst, moved = 0.0, 0
+    for f in fieldnames(FitJacobian)
+        x, y = getfield(a, f), getfield(b, f)
+        blocks = x isa AbstractArray{<:AbstractArray} ? zip(x, y) : x isa AbstractArray{<:AbstractFloat} ? ((x, y),) : ()
+        for (u, v) in blocks
+            size(u) == size(v) || return (Inf, typemax(Int))
+            isempty(u) && continue
+            scale = maximum(abs, v)
+            moved += count(((p, q),) -> p !== q, zip(u, v))
+            scale == 0 || (worst = max(worst, maximum(abs.(u .- v)) / scale))
+        end
+        x isa AbstractArray{<:Number} || x isa AbstractArray{<:AbstractArray} || x == y || return (Inf, typemax(Int))
+    end
+    return worst, moved
+end
+
+@testset "WJ13: an exponent and a charge bound beside more than eight rows" begin
+    for exponent in (:fitted, :held), charge in (:fitted, :held)
+        problem, theta = _ws_problem(; exponent, charge)
+        @test length(TRUST._window_leaves(problem.pspec)) == 10     # ten rows, one in-kernel parameter: a sweep is eleven wide
+        for x in (theta, theta .+ 0.3 .* cos.(1:length(theta)), theta .- 0.3 .* cos.(1:length(theta)))
+            worst, moved = _ws_compare(jacobian(problem, x; chunk=1), jacobian(problem, x))
+            @info "WJ13" exponent charge worst moved
+            @test worst <= 1e-13
+        end
+    end
+end

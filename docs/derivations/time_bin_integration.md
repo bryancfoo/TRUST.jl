@@ -78,6 +78,19 @@ rows, so the spectrum is differentiated once per node, with respect to the rows,
 4. `∂P̄[:, k]/∂θ_{k−1} = A_{k,−} R_{k−1}`, and likewise for `k` and `k + 1`; a kernel global's column is the sum of the three
    products and its in-kernel share.
 
+**The width of one pass, and the rows left out** (Phase O, Step O.7). The dual pass of step 2 takes its rows and in-kernel
+parameters `Ns` at a time, `min(Ns, 3·chunk)`, 24 by default: three times as wide as a sweep of the plain Jacobian, since the
+work of the pass is the spectrum, evaluated once a sweep, and not the bookkeeping of the derivatives. `_window_leaves` gives it
+the rows of the trace without those that nothing fitted can move: a row stays where its variable is fitted, or its dependent reads
+a fitted variable; the in-kernel parameters are never dropped. The rule reads what the deck binds and never a value of a
+derivative, since one that is zero at this θ may not be at the next. **A row of a shape's parameter (a super-Gaussian's exponent)
+or of an ion's charge stays whether it is fitted or held**: in two places the package chooses between two formulas by whether
+all the derivatives of a number are zero (the super-Gaussian looks at its exponent that way, the division by an ion's charge at
+the charge); the two agree to rounding, not to the bit, so without the row the other rows would change formula. This is
+the one case in which a Jacobian is not `===` to the one a narrower sweep gives: where the deck binds an exponent or a charge,
+fitted or held, beside more than eight rows and parameters, the two agree to 1e-13 of the largest entry of their block (WJ13 reads
+at most 2e-16).
+
 Seeding each node on the entries of both neighbouring bins gives the same numbers. With six fitted rows it took 1.8 to 2.0 times
 as long, with three 0.8 to 1.2 (600 wavelengths, 32 windows, `N` = 10).
 

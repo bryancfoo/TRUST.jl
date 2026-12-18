@@ -15,7 +15,8 @@ using LinearAlgebra: mul!, dot
 """
     JACOBIAN_CHUNK
 
-The ForwardDiff chunk width used for every per-bin dual pass: `8`. One constant for the whole
+The ForwardDiff chunk width used for every per-bin dual pass: `8` (under a `TimeBinIntegration`, the window pass
+takes three times as many derivatives at once, `3 * JACOBIAN_CHUNK`; Phase O, Step O.7). One constant for the whole
 problem (not per bin), because the dual type `Dual{Tag,FT,C}` is part of every cache's type and
 of every method the per-bin kernel specializes on -- a per-bin `C` would force a fresh
 specialization (and hence a recompile of the kernel) per distinct block width. Eight was chosen
@@ -397,14 +398,46 @@ function _add_product!(dest::AbstractMatrix, A::Array{FT,3}, side::Int, R::Matri
     return dest
 end
 
+"""
+    _window_leaves(pspec::ParameterSpec) -> Vector{Binding}
+
+The rows of the trace the window pass of a `TimeBinIntegration` differentiates (Phase O, Step O.7): the `:leaf`
+bindings, one per row (the first, as `unique!` by row leaves it), **without the rows that nothing fitted can move**.
+A row stays where
+
+- its slot is a variable's and the variable is fitted (`vary`), or its slot is a dependent's (slot
+  `length(pspec.variables) + k` is dependent `k`) and the dependent reads at least one fitted variable
+  (`_dependent_variables`); **or**
+- its leaf is a parameter of a shape (a super-Gaussian's exponent) or the charge of an ion, fitted or not.
+
+The rule reads what the deck binds; it never looks at θ or at a value of a derivative, since one that is zero here may
+not be zero at the next θ. **Why a held exponent or charge keeps its row**: in two places the package chooses between two
+formulas by whether all derivatives of a number are zero (the super-Gaussian looks at its exponent that way, and the
+division by an ion's charge at the charge). The two formulas agree to rounding, not to the bit, and without the row the
+other rows would change formula. In-kernel parameters (`slots`) are never dropped.
+"""
+function _window_leaves(pspec::ParameterSpec)
+    leaves = Binding[lb for lb in pspec.bindings if lb.kind === :leaf]
+    unique!(lb -> lb.row, leaves)
+    nvar = length(pspec.variables)
+    dep_vars = _dependent_variables(pspec)
+    fitted(slot::Int) = slot <= nvar ? pspec.variables[slot].vary :
+                        any(i -> pspec.variables[i].vary, dep_vars[slot-nvar])
+    filter!(leaves) do lb
+        fitted(lb.slot) && return true
+        ref = _resolve_leaf(pspec.trace.template, pspec.trace.paths[lb.row])
+        return ref.shape || ref.field === :charge
+    end
+    return leaves
+end
+
 function _integrated_blocks!(blocks, kernel_globals::Array{FT,3}, expt::Experiment, b::TimeBinIntegration,
     pspec::ParameterSpec, theta::AbstractVector{FT}, kernel_effects0::Tuple, kernel_bindings::Tuple,
     kernel_global_of_var::Vector{Int}, G::Int, ::Type{RFT}, chunk::Int, scheduler::Symbol) where {FT<:Real,RFT}
     Nt = nbins(expt.trace)
     Nl = length(expt.lambda)
     nvar = length(pspec.variables)
-    leaves = Binding[lb for lb in pspec.bindings if lb.kind === :leaf]
-    unique!(lb -> lb.row, leaves)
+    leaves = _window_leaves(pspec)
     slots = unique!(Int[eb.slot for ebs in kernel_bindings for eb in ebs])
     Nr = length(leaves)
     Ns = Nr + length(slots)
@@ -424,7 +457,9 @@ function _integrated_blocks!(blocks, kernel_globals::Array{FT,3}, expt::Experime
     fill!(kernel_globals, zero(FT))
     Ns == 0 && return previous_blocks, next_blocks
 
-    DFT = ForwardDiff.Dual{_JacobianTag,FT,min(Ns, chunk)}
+    # three times as wide as a sweep of the plain pass: the window pass's work is dominated by the spectrum, evaluated
+    # once for every sweep (Step O.7, D17); the row pass above keeps `RFT`'s width
+    DFT = ForwardDiff.Dual{_JacobianTag,FT,min(Ns, 3 * chunk)}
     _run_windows!(blocks, previous_blocks, next_blocks, kernel_globals, expt, b, pspec, kernel_effects0,
         kernel_bindings, leaves, slots, slot_values, R, DFT, scheduler)
     return previous_blocks, next_blocks
@@ -802,6 +837,8 @@ chain globals' closed forms (D19). `J` itself is never formed; `jvp!`/`jtvp!` co
 `chunk` overrides `JACOBIAN_CHUNK` (default); not part of D17-D21's own signature, added so
 JT12 can assert the assembled Jacobian agrees with itself across `C = 4, 8, 12` without
 redefining the `const` -- Level 3's addition, flagged under rule 11 zero in the chunk 6 report.
+Under a `TimeBinIntegration` a sweep of the window pass is **three times as wide** (`3 * chunk`, 24 by default;
+Phase O, Step O.7), and leaves out the rows of the trace that nothing fitted can move (`_window_leaves`).
 
 **The forward model** (Phase O, Step O.3): the Jacobian reads it in two forms only, the ideal streak `P` and the streak
 before the sensitivity `Q`, and only for some fitted variables (`_chain_reads`); it evaluates what it reads itself, and
