@@ -6,6 +6,7 @@ using TRUST: jvp!, jtvp!, _full_residuals, _gauss_newton_diagonal, _channel_npar
 import ForwardDiff
 import Random
 using LinearAlgebra: dot
+include(joinpath(@__DIR__, "..", "fixtures", "folded_fixture.jl"))
 
 # MC1 to MC12 against dev/phase4A_instructions.md Section 9.1's table (spec D31, D34, D35, D36),
 # gated "joint fit". The MC fixture (D35) is built here, not imported across the @safetestset
@@ -610,4 +611,35 @@ using TRUST: _full_residuals_model, _jacobian
     @test result.chi2 === chi2(jp, result.theta)
     @test result.channels[1].chi2 === chi2(ch_a, result.theta)
     @test result.channels[2].chi2 === chi2(ch_b, result.theta)
+end
+
+# ------------------------------------------------------------------------------------------
+# MC14 and MC15 (Phase O, Step O.5, spec Section 8): the matrices assembled by bins on a joint problem, and the folded
+# Levenberg-Marquardt on it. References from test/fixtures/folded_fixture.jl (Step O.4's code). Bounds as JT24 to JT26.
+# ------------------------------------------------------------------------------------------
+
+@testset "MC14: a masked channel adds nothing to the assembled matrices (bitwise)" begin
+    reference, joint, pspec, theta = _mc_pair()
+    A, Ad = normal_matrices(reference, theta)
+    B, Bd = normal_matrices(joint, theta)
+    @test all(A .=== B)
+    @test all(Ad .=== Bd)
+end
+
+@testset "MC15: weights, a regularizer and noise: products, one step, whole fits" begin
+    jp, theta, ntheta, nrows = _mc4_fixture()
+    m = _ff_products(jp, theta)
+    @info "MC15 products" m
+    @test m.forward <= 1e-13
+    @test m.adjoint <= 1e-13
+    @test m.all_rows <= 1e-13
+    @test m.data_rows <= 1e-13
+    @test m.same_diagonal
+    s = _ff_step(jp, theta)
+    @info "MC15 step" s
+    @test s <= 1e-11
+    f = _ff_fits(jp, theta)
+    @info "MC15 fits" f
+    @test f.sigma <= 1e-5
+    @test f.of_end <= 1e-12
 end

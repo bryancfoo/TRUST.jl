@@ -56,89 +56,68 @@ end
 """
     normal_matrices(problem::AbstractFitProblem, theta::AbstractVector) -> (JtJ, JdtJd)
 
-`JᵀJ` and `J_dᵀJ_d` (`J_d` the data rows alone), both `ntheta x ntheta` `Matrix{Float64}`,
-assembled from `ntheta` `jvp!`/`jtvp!` products -- **`J` is never formed densely** (Pitfall 13):
+`JᵀJ` and `J_dᵀJ_d` (`J_d` the data rows alone), both `ntheta x ntheta` `Matrix{Float64}`, assembled from the Jacobian's blocks
+**by bins** (Phase O, Step O.5; `docs/derivations/uncertainty.md` Section 2): `J` is never formed densely (Pitfall 13), and no
+product is taken against a unit vector. A channel's share is `w · J_cᵀ J_c`, formed bin by bin from the blocks, the kernel and chain
+globals, `K_t` and the response (`_add_channel_normal!`, `src/inversion/jacobian.jl`); the channels are added in order, and
+`J_dᵀJ_d` is `(A + Aᵀ)/2` of that sum. `JᵀJ` is a copy of the sum with the regularizer's share added
+(`_add_regularizer_normal!`) and symmetrized the same way.
 
-    for k in 1:ntheta                        # v = e_k
-        jvp!(col, problem, J, v)             # col = J e_k, all rows
-        jtvp!(out, problem, J, col); JtJ[:, k] .= out
-        col[problem.npixels+1:end] .= 0.0    # data rows only
-        jtvp!(out, problem, J, col); JdtJd[:, k] .= out
+With no regularizer the copy is untouched, so `JdtJd` comes out **bitwise** equal to `JtJ` (UN2) without any special-casing.
 
-Symmetrized (`(A + Aᵀ)/2`) to cancel round-off asymmetry from the two `jtvp!` passes. Cost is
-`ntheta` `jvp!` and `2*ntheta` `jtvp!` calls (D43; Level 2 measured 0.6-0.8 s at `ntheta = 128` on
-the full-size two-channel problem, Section 12 row 13).
-
-With no regularizer `problem.npixels == nrows`, so the "data rows only" zeroing is a no-op over an
-empty range and `JdtJd` comes out **bitwise** equal to `JtJ` (UN2) without any special-casing.
-
-The Jacobian is evaluated once, here, and `_normal_matrices` forms the two matrices from it (Phase O, Step O.4); the checks
-after a fit (`gn_decrease`, `polish`, `laplace`) hold a Jacobian already and call `_normal_matrices` or `_normal_matrix`.
+The Jacobian is evaluated once, here, and `_normal_matrices` forms the two matrices from it; the checks after a fit (`gn_decrease`,
+`polish`, `laplace`) hold a Jacobian already and call `_normal_matrices` or `_normal_matrix`. The matrices are the ones the products
+`jvp!`/`jtvp!` on unit vectors gave (Phase 4.A spec D43), to rounding: `1e-13` of `sqrt(JtJ[i,i] JtJ[j,j])` at each entry.
 
 Spec D43.
 """
 normal_matrices(problem::AbstractFitProblem, theta::AbstractVector) =
     _normal_matrices(problem, jacobian(problem, theta))
 
+# `A = Σ_channels w_c J_cᵀ J_c` over the data rows, not symmetrized.
+function _data_normal(problem::FitProblem, Jac)
+    A = zeros(Float64, problem.pspec.ntheta, problem.pspec.ntheta)
+    return _add_channel_normal!(A, Jac, problem.pspec.bin_entries, problem.pixel_index, problem.sigma, 1.0,
+        problem.scheduler)
+end
+
+function _data_normal(jp::JointFitProblem, J)
+    A = zeros(Float64, jp.pspec.ntheta, jp.pspec.ntheta)
+    for (c, ch) in enumerate(jp.channels)
+        ch.npixels == 0 && continue
+        _add_channel_normal!(A, J.channels[c], ch.pspec.bin_entries, ch.pixel_index, ch.sigma, jp.weights[c],
+            ch.scheduler)
+    end
+    return A
+end
+
+# `JᵀJ`'s own matrix: a copy of the data share with the regularizer's added, symmetrized.
+function _full_normal(A::Matrix{Float64}, Jac)
+    JtJ = copy(A)
+    _add_regularizer_normal!(JtJ, Jac.reg_rows, Jac.reg_cols, Jac.reg_coeffs)
+    return (JtJ + JtJ') / 2
+end
+
 """
     _normal_matrices(problem::AbstractFitProblem, Jac) -> (JtJ, JdtJd)
 
-`normal_matrices`'s loop over unit vectors for a Jacobian already evaluated (Phase O, Step O.4), moved as it stood.
+`normal_matrices`'s assembly for a Jacobian already evaluated (Phase O, Step O.4; the body of Step O.5).
 """
 function _normal_matrices(problem::AbstractFitProblem, Jac)
-    pspec = problem.pspec
-    ntheta = pspec.ntheta
-    nrows = problem.npixels + (problem.regularizer === nothing ? 0 : problem.regularizer.nrows)
-
-    JtJ = zeros(Float64, ntheta, ntheta)
-    JdtJd = zeros(Float64, ntheta, ntheta)
-    v = zeros(Float64, ntheta)
-    col = Vector{Float64}(undef, nrows)
-    out = Vector{Float64}(undef, ntheta)
-
-    for k in 1:ntheta
-        v[k] = 1.0
-        jvp!(col, problem, Jac, v)
-        jtvp!(out, problem, Jac, col)
-        JtJ[:, k] .= out
-        if problem.regularizer !== nothing
-            view(col, (problem.npixels+1):nrows) .= 0.0
-        end
-        jtvp!(out, problem, Jac, col)
-        JdtJd[:, k] .= out
-        v[k] = 0.0
-    end
-
-    JtJ = (JtJ + JtJ') / 2
-    JdtJd = (JdtJd + JdtJd') / 2
+    A = _data_normal(problem, Jac)
+    JtJ = _full_normal(A, Jac)
+    JdtJd = (A + A') / 2
     return JtJ, JdtJd
 end
 
 """
     _normal_matrix(problem::AbstractFitProblem, Jac) -> JtJ
 
-`_normal_matrices`'s first matrix alone (Phase O, Step O.4): the same loop without the product for `J_dᵀJ_d`, which
-`gn_decrease` and `polish` do not read, and the same symmetrization; `===` the first value of `_normal_matrices`.
+`_normal_matrices`'s first matrix alone (Phase O, Step O.4): the same assembly without the second matrix's symmetrization, which
+`gn_decrease` and `polish` do not read; `===` the first value of `_normal_matrices`.
 """
 function _normal_matrix(problem::AbstractFitProblem, Jac)
-    pspec = problem.pspec
-    ntheta = pspec.ntheta
-    nrows = problem.npixels + (problem.regularizer === nothing ? 0 : problem.regularizer.nrows)
-
-    JtJ = zeros(Float64, ntheta, ntheta)
-    v = zeros(Float64, ntheta)
-    col = Vector{Float64}(undef, nrows)
-    out = Vector{Float64}(undef, ntheta)
-
-    for k in 1:ntheta
-        v[k] = 1.0
-        jvp!(col, problem, Jac, v)
-        jtvp!(out, problem, Jac, col)
-        JtJ[:, k] .= out
-        v[k] = 0.0
-    end
-
-    return (JtJ + JtJ') / 2
+    return _full_normal(_data_normal(problem, Jac), Jac)
 end
 
 """

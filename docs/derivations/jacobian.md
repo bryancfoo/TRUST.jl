@@ -207,9 +207,10 @@ column of `Z` (before the response, as the chain globals' `dot(chain_globals[c],
 `out[chain_block_idx[j]] += chain_blocks[j]ᵀ · Z[:, j]`. The Gauss–Newton diagonal adds
 `Σ_l chain_blocks[j][l, q]² / σ[l, j]²` over the mask-true pixels of column `j`. With `G` a matrix,
 the existing `W .*= G`, `Y = Z .* G` and `respsig2 = G.² ./ σ²` are elementwise and unchanged in
-form. `normal_matrices`, `gn_decrease`, `polish`, `laplace`, `calibration_scan` and `slice_scatter`
-consume the Jacobian only through these three products, and the joint products concatenate and sum
-the per-channel ones (Section 7), so nothing else changes.
+form. `gn_decrease`, `polish`, `laplace`, `calibration_scan` and `slice_scatter` consume the Jacobian
+through the products, the gradient and `normal_matrices`; `normal_matrices` assembles `JᵀJ` from the
+blocks by bins (Section 5, "The folded form and `JᵀJ` by bins"), and the joint products
+concatenate and sum the per-channel ones (Section 7), so nothing else changes.
 
 **What stays.** The per-bin dual pass (`_jacobian_bin!`) is not touched: the amplitude is not a
 kernel parameter, so its entry at bin `j`, seeded beside the plasma's, gives a zero column of
@@ -273,6 +274,26 @@ built: `out[bin_entries[j]] += blocksⱼᵀ U[:,j]` (the adjoint of a matrix-vec
 transpose matrix-vector product) and `out[kernel_global_idx[k]] += dot(kernel_globals[:,:,k], U)`
 (the adjoint of "broadcast-multiply by a scalar and sum" is the inner product, as for the chain
 globals).
+
+### The folded form and `JᵀJ` by bins (Phase O, Step O.5)
+
+**The fold.** `K_λ` acts along the wavelength, from the left, before `K_t`, so `K_λ (B v) = (K_λ B) v` for every block `B`, and
+`K_λ` can be multiplied into the blocks once instead of at every `jvp!` and `jtvp!`. `_folded(Jac)` does it: `K_λ B` for every
+block of `blocks`, `previous_blocks` and `next_blocks`, `K_λ G_k` for each slice of `kernel_globals`, and `Klambda = nothing`.
+The chain globals and the chain blocks already contain `K_λ` (they are `∂M/∂θ`, after the chain) and are not multiplied again;
+the response, `K_t`, the regularizer's triples and every index are the same objects. The products of a folded Jacobian are the
+original's to rounding, because only the order of the sums changes; its Gauss–Newton diagonal is the original's bit for bit,
+because `_gauss_newton_diagonal` forms `K_λ B` with the same matrix product. Only Levenberg–Marquardt folds, once per
+Jacobian, for its inner solver, which calls both products at every pass.
+
+**`JᵀJ` by bins.** With `s[l,c] = 1/σ[l,c]` at the fitted pixels and `0` elsewhere, and `h = s .* response`, the Jacobian
+row at pixel `(l,c)` of a per-bin entry `a` of bin `i` is `h[l,c] K_t[c,i] B_i[l,a]` (`K_t` absent: only `i = c`). So, without
+`K_t`, pixel column `c` is reached by the columns `[h[:,c] .* B⁻_c, h[:,c] .* B_c, h[:,c] .* B⁺_c, s[:,c] .* C_c]` (the
+neighbours' blocks under a time-bin integration, the per-bin chain block), and `M_cᵀ M_c` is added at the entries behind
+them; with `K_t`, `A[i,j] += B_iᵀ (v_ij .* B_j)` with `v_ij[l] = Σ_c h[l,c]² K_t[c,i] K_t[c,j]`. A scalar (a kernel or chain
+global) reaches every pixel, so it is formed as a whole column `D_e`, and enters as `ΣD_e .* D_f` against the other scalars and
+`B_iᵀ ((D_e .* h) K_t)[:,i]` against the per-bin entries. `J` is never formed; the largest extra arrays are one streak-sized
+matrix per scalar and one per task.
 
 ## 6. Sizes
 

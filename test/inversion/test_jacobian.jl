@@ -5,6 +5,7 @@ using TRUST: FitJacobian, jvp!, jtvp!, Binding, _kernel_effects, _widen_trace, _
 import ForwardDiff
 import Random
 using LinearAlgebra: dot
+include(joinpath(@__DIR__, "..", "fixtures", "folded_fixture.jl"))
 
 # JT1 to JT15 against dev/phase3_instructions.md Section 5's JT table (spec D17-D21), gated
 # "fit jacobian". D46's P2 (the ten-bin problem) and P3 (the oracle problem, every effect on)
@@ -950,4 +951,53 @@ end
     @test maximum(abs, (y .+ delta) .- second.theta) <= 1e-6 * maximum(abs, delta)
     @test second.chi2 === chi2(problem, second.theta)
     @test only(second.channels).chi2 === chi2(problem, second.theta)
+end
+
+# ------------------------------------------------------------------------------------------
+# JT24 to JT26 (Phase O, Step O.5, spec Section 8): the folded Jacobian and the matrices assembled by bins, against the references
+# of test/fixtures/folded_fixture.jl (written from Step O.4's code). The bounds are tight on purpose (OQ-77 allows rounding and
+# nothing more): 1e-13 for a product or a matrix (Level 2 read at most 4.8e-16 and 8.3e-16), 1e-11 for one step solved to 1e-13
+# (read 7.5e-13), 1e-5 of a standard deviation and 1e-12 of the objective for a whole fit (read 1.5e-10 and 2.8e-14).
+# ------------------------------------------------------------------------------------------
+
+_jt_three_points(theta) = (theta, theta .+ 0.1 .* cos.(1:length(theta)), theta .- 0.1 .* cos.(1:length(theta)))
+
+@testset "JT24: the folded Jacobian's products and the assembled matrices, three points (P2, P3)" begin
+    for (name, (problem, theta)) in (("P2", _jt_p2_problem()), ("P3", _jt_p3_problem()))
+        for x in _jt_three_points(theta)
+            m = _ff_products(problem, x)
+            @info "JT24 $name" m
+            @test m.forward <= 1e-13
+            @test m.adjoint <= 1e-13
+            @test m.all_rows <= 1e-13
+            @test m.data_rows <= 1e-13
+            @test m.same_diagonal
+        end
+        J = jacobian(problem, theta)
+        F = TRUST._folded(J)
+        @test J.Klambda !== nothing
+        @test F.Klambda === nothing
+        @test F.chain_globals === J.chain_globals
+        @test F.response === J.response
+        @test F.Kt === J.Kt
+        @test TRUST._folded(F) === F
+    end
+end
+
+@testset "JT25: one step of the inner solver, folded and not (P2, P3)" begin
+    for (name, (problem, theta)) in (("P2", _jt_p2_problem()), ("P3", _jt_p3_problem()))
+        for x in _jt_three_points(theta)
+            m = _ff_step(problem, x)
+            @info "JT25 $name" m
+            @test m <= 1e-11
+        end
+    end
+end
+
+@testset "JT26: whole Levenberg-Marquardt fits, folded and not (P3)" begin
+    problem, theta = _jt_p3_problem()
+    m = _ff_fits(problem, theta)
+    @info "JT26" m
+    @test m.sigma <= 1e-5
+    @test m.of_start <= 1e-12
 end

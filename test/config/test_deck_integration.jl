@@ -177,3 +177,31 @@ end
         end
     end
 end
+
+# WR9 (Phase O, Step O.5, Part 3; D21; OQ-75): a trial step that is not finite is a rejected step. OQ-75's own restart, built as
+# dev/phase4P_scratch/nan.jl builds it: a deck without the integration, cut to two bins of 0.1 ns, with a fixed wavelength offset;
+# the minimum polished, then 200 restarts within 3e-15 of it. At bcc92cb about one restart in thirteen throws from a NaN step.
+@testset "WR9: restarts at a minimum end without an exception, with a finite objective" begin
+    text = replace(_wr_text(""), "t_range_ns = [0.0, 2.4]\nnbins = 12" => "t_range_ns = [0.0, 0.1]\nnbins = 2",
+        "[instrument]\n" => "[instrument]\nwavelength_calibration = { lambda_offset_nm = 0.0 }\n")
+    problem, opt, start = build_problem(_wr_deck(text))
+    theta_star = polish(problem, solve(problem, opt; start=start)).result.theta
+    rng = Xoshiro(7)
+    n = length(theta_star)
+    failed = 0
+    reached = 0
+    for _ in 1:200
+        x = theta_star .+ 1e-15 .* rand(rng, -3:3, n)
+        passes = Int[]
+        result = try
+            solve(problem, opt; start=x, cgls_iterations=passes)
+        catch
+            failed += 1
+            nothing
+        end
+        any(==(opt.cgls_maxiter), passes) && (reached += 1)
+        result === nothing || @test isfinite(result.objective)
+    end
+    @info "WR9: restarts that reach the pass limit" reached failed
+    @test failed == 0
+end

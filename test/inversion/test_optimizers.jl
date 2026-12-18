@@ -4,6 +4,7 @@ using TRUST: _cgls, _build_procedure, _PROCEDURE_NAMES, _PROCEDURE_BASE_NAMES, _
     jtvp!, jvp!, jacobian, _full_residuals, _gauss_newton_diagonal, _gauss_newton_floor,
     PRECOND_FLOOR_REL
 using LinearAlgebra: norm
+include(joinpath(@__DIR__, "..", "fixtures", "folded_fixture.jl"))
 import ForwardDiff
 import Random
 
@@ -874,4 +875,16 @@ end
     @test result.chi2 === chi2(problem, result.theta)
     @test only(result.channels).chi2 === chi2(problem, result.theta)
     @test result.objective === objective(problem, result.theta)
+end
+
+# ------------------------------------------------------------------------------------------
+# OP23 (Phase O, Step O.5): Levenberg-Marquardt with the Jacobian folded, whole fits against today's solver
+# ------------------------------------------------------------------------------------------
+
+@testset "OP23: whole Levenberg-Marquardt fits, folded and not (P2, regularized, with K_t)" begin
+    problem, start = _op_p2_problem()
+    m = _ff_fits(problem, start)
+    @info "OP23" m
+    @test m.sigma <= 1e-5
+    @test m.of_start <= 1e-12
 end

@@ -1337,6 +1337,9 @@ measures (P1's own `Sensitivity(scale = 1e-6)` alone is a 1e-12 factor). This fu
 A theta index reachable from more than one of these (a variable that is both a kernel global and a
 chain global, D11; a column a regularizer term also touches) accumulates (`+=`), never overwrites.
 
+A folded Jacobian (`_folded`, Phase O, Step O.5: no `K_λ`, the blocks and kernel globals already multiplied by it) is taken as it is,
+and gives the same diagonal bit for bit, since the products it would form here are the ones `_folded` formed.
+
 Nothing at Step 3.C.1 passes this to an optimizer; it is measured and printed (D16). Whether it
 becomes a preconditioner is Step 3.C.3's question. Not part of D16's own signature (given as a
 one-line summary, not a full algorithm); Level 3's implementation, verified against CV2's dense
@@ -1453,4 +1456,261 @@ function _gauss_newton_floor(d::AbstractVector{<:Real})
     (isfinite(dmax) && dmax > 0) || return nothing
     floor_val = PRECOND_FLOOR_REL * dmax
     return max.(Float64.(d), floor_val)
+end
+
+# ------------------------------------------------------------------------------------------
+# Phase O, Step O.5, Part 1: the folded Jacobian
+# ------------------------------------------------------------------------------------------
+
+"""
+    _folded(Jac::FitJacobian) -> FitJacobian
+    _folded(J::JointFitJacobian) -> JointFitJacobian
+
+`Jac` with `K_λ` multiplied into the blocks once (Phase O, Step O.5, Part 1; D12). `jvp!` and `jtvp!` apply `K_λ` at every call and
+the inner solver of Levenberg–Marquardt calls both at every pass; `K_λ` acts along the wavelength, from the left, before `K_t`, so
+`K_λ (B v) = (K_λ B) v` and the product can be formed once.
+
+A `FitJacobian` whose `Klambda` is `nothing` is returned as it is. Otherwise the result is a `FitJacobian` with `Klambda = nothing`,
+`K_λ * B` in place of every `B` of `blocks`, `previous_blocks` and `next_blocks` (a block without columns stays the object it is),
+`K_λ * kernel_globals[:, :, k]` in slice `k` of a new `kernel_globals`, and **every other field the same object**: the chain globals
+and the chain blocks already contain `K_λ` and are not multiplied again. One matrix product per block, the one
+`_gauss_newton_diagonal` forms, so the diagonal of a folded Jacobian is `===` the diagonal of the original. A joint Jacobian is the
+same struct with each channel folded.
+
+Only `solve(problem, ::LevenbergMarquardt)` folds; `jvp!` and `jtvp!` take a folded Jacobian as they are, since it is a Jacobian
+without `K_λ`. L-BFGS, `gradient!`, noisy descent and the public products never see one.
+"""
+function _folded(Jac::FitJacobian{FT}) where {FT<:Real}
+    K = Jac.Klambda
+    K === nothing && return Jac
+    fold(B::Matrix{FT}) = size(B, 2) == 0 ? B : K * B
+    kernel_globals = similar(Jac.kernel_globals)
+    for k in axes(Jac.kernel_globals, 3)
+        kernel_globals[:, :, k] = K * Jac.kernel_globals[:, :, k]
+    end
+    return FitJacobian{FT}(map(fold, Jac.blocks), kernel_globals, Jac.chain_globals, Jac.kernel_global_idx,
+        Jac.chain_global_idx, Jac.chain_blocks, Jac.chain_block_idx, Jac.response, nothing, Jac.Kt,
+        Jac.reg_rows, Jac.reg_cols, Jac.reg_coeffs, map(fold, Jac.previous_blocks), map(fold, Jac.next_blocks))
+end
+
+function _folded(J::JointFitJacobian{FT}) where {FT<:Real}
+    channels = map(_folded, J.channels)
+    return JointFitJacobian{FT,typeof(channels)}(channels, J.reg_rows, J.reg_cols, J.reg_coeffs)
+end
+
+# ------------------------------------------------------------------------------------------
+# Phase O, Step O.5, Part 2: JᵀJ assembled by bins
+# ------------------------------------------------------------------------------------------
+
+# Σ over the θ entries of a bin: `A[ea, eb] += w * S[a, b]` for every pair of columns, `ea`/`eb` the entries behind them.
+function _add_pairs!(A::Matrix{Float64}, S::AbstractMatrix, entries::Vector{Int}, weight::Float64)
+    @inbounds for b in eachindex(entries), a in eachindex(entries)
+        A[entries[a], entries[b]] += weight * S[a, b]
+    end
+    return A
+end
+
+# `A[e, ents] += w Bᵀ u` and the same numbers into `A[ents, e]`: a dense entry against the entries behind a block's columns.
+function _add_cross!(A::Matrix{Float64}, e::Int, B::AbstractMatrix, ents::Vector{Int}, u::AbstractVector, w::Float64)
+    size(B, 2) == 0 && return A
+    x = transpose(B) * u
+    @inbounds for a in eachindex(ents)
+        A[e, ents[a]] += w * x[a]
+        A[ents[a], e] += w * x[a]
+    end
+    return A
+end
+
+"""
+    _add_channel_normal!(A, Jac, bin_entries, pixel_index, sigma, weight, scheduler) -> A
+
+One channel's share of `JᵀJ`, `A += weight · J_cᵀ J_c` over the channel's data rows (Phase O, Step O.5, Part 2; D15), formed from
+the blocks by bins and never from a dense `J`. `A` is a `Matrix{Float64}`, `Jac` a `FitJacobian` (folded here; one already folded
+passes through), `bin_entries` the problem's `Vector{Vector{Int}}`, `pixel_index` and `sigma` the channel's, `weight` the weight
+itself (not its root; 1.0 for a plain problem), `scheduler` a `Symbol`. It takes plain arrays and never the problem, so that it is
+compiled once in a session.
+
+With `s[l, c] = 1/σ[l, c]` at the fitted pixels (taken from `pixel_index`, never from `1 ./ sigma` and a mask: σ may be zero or not a
+number where no pixel is fitted) and 0 elsewhere, `h = s .* response`, `l` the wavelength and `c` the pixel column, which is the
+time bin:
+
+1. *Per-bin entries without `K_t`.* Pixel column `c` is reached by the columns, side by side, of
+   `M_c = [h[:,c] .* B⁻_c   h[:,c] .* B_c   h[:,c] .* B⁺_c   s[:,c] .* C_c]` (the folded block of bin `c`, its neighbours' under the
+   time-bin integration, and its chain block). `M_cᵀ M_c` is added at the θ entries behind each pair of columns.
+2. *Per-bin entries with `K_t`.* Entry `a` of bin `i` has `h[l,c] K_t[c,i] B_i[l,a]` at pixel `(l,c)`, so for `i ≤ j`
+   `A[entries of i, entries of j] += w B_iᵀ (v_ij .* B_j)`, `v_ij[l] = Σ_c h[l,c]² K_t[c,i] K_t[c,j]`. One task a bin `i`
+   (`foreach_bin!`), writing only the entries `(i, j ≥ i)`; the other triangle is copied once every task is done. `K_t` beside
+   neighbours' blocks or chain blocks is refused (`Experiment` refuses both).
+3. *The dense entries* (the scalar kernel globals and chain globals, in `kernel_global_idx` and `chain_global_idx`): with
+   `D_e = Σ_k h .* (G_k K_tᵀ) + Σ_m s .* H_m` the whole column of an entry `e`, `A[e, f] += w Σ D_e .* D_f` for every pair, and
+   `A[e, entries of B_c] += w B_cᵀ U[:, c]` with `U = (D_e .* h) K_t`, `A[e, entries of C_c] += w C_cᵀ (D_e .* s)[:, c]`, the same
+   numbers mirrored.
+
+`A` is not symmetrized here.
+"""
+function _add_channel_normal!(A::Matrix{Float64}, Jac::FitJacobian, bin_entries::Vector{Vector{Int}},
+    pixel_index::Vector{Int}, sigma::AbstractMatrix, weight::Float64, scheduler::Symbol)
+    F = _folded(Jac)
+    nl, nt, G = size(F.kernel_globals)
+    if F.Kt !== nothing
+        (isempty(F.previous_blocks) && isempty(F.next_blocks) && isempty(F.chain_block_idx)) || throw(ArgumentError(
+            "_add_channel_normal!: K_t beside the neighbours' blocks or the chain blocks is not a form `Experiment` allows"))
+    end
+
+    s = zeros(Float64, nl, nt)
+    @inbounds for i in pixel_index
+        s[i] = 1.0 / Float64(sigma[i])
+    end
+    h = s .* Float64.(F.response)
+    w = weight
+
+    # --- 1 and 2: the per-bin entries ---
+    if F.Kt === nothing
+        has_neighbours = !isempty(F.previous_blocks)
+        for c in 1:nt
+            cols = Matrix{Float64}[]
+            ents = Int[]
+            hc = view(h, :, c)
+            if has_neighbours
+                if size(F.previous_blocks[c], 2) > 0
+                    push!(cols, hc .* F.previous_blocks[c])
+                    append!(ents, bin_entries[c-1])
+                end
+            end
+            if size(F.blocks[c], 2) > 0
+                push!(cols, hc .* F.blocks[c])
+                append!(ents, bin_entries[c])
+            end
+            if has_neighbours
+                if size(F.next_blocks[c], 2) > 0
+                    push!(cols, hc .* F.next_blocks[c])
+                    append!(ents, bin_entries[c+1])
+                end
+            end
+            if !isempty(F.chain_block_idx) && !isempty(F.chain_block_idx[c])
+                push!(cols, view(s, :, c) .* F.chain_blocks[c])
+                append!(ents, F.chain_block_idx[c])
+            end
+            isempty(ents) && continue
+            M = length(cols) == 1 ? cols[1] : reduce(hcat, cols)
+            _add_pairs!(A, transpose(M) * M, ents, w)
+        end
+    else
+        h2 = h .^ 2
+        Kt = F.Kt
+        foreach_bin!(nt, () -> nothing; scheduler=scheduler) do i, _
+            ei = bin_entries[i]
+            isempty(ei) && return
+            Bi = F.blocks[i]
+            KK = view(Kt, :, i) .* view(Kt, :, i:nt)
+            V = h2 * KK
+            for j in i:nt
+                ej = bin_entries[j]
+                isempty(ej) && continue
+                S = transpose(Bi) * (view(V, :, j - i + 1) .* F.blocks[j])
+                @inbounds for b in eachindex(ej), a in eachindex(ei)
+                    A[ei[a], ej[b]] += w * S[a, b]
+                end
+            end
+        end
+        for i in 1:nt, j in (i+1):nt
+            ei = bin_entries[i]
+            ej = bin_entries[j]
+            (isempty(ei) || isempty(ej)) && continue
+            @inbounds for b in eachindex(ej), a in eachindex(ei)
+                A[ej[b], ei[a]] = A[ei[a], ej[b]]
+            end
+        end
+    end
+
+    # --- 3: the dense entries ---
+    dense = Int[]
+    for e in F.kernel_global_idx
+        e in dense || push!(dense, e)
+    end
+    for e in F.chain_global_idx
+        e in dense || push!(dense, e)
+    end
+    isempty(dense) && return A
+    D = Matrix{Float64}[]
+    for e in dense
+        De = zeros(Float64, nl, nt)
+        for (k, idx) in enumerate(F.kernel_global_idx)
+            idx == e || continue
+            Gk = F.kernel_globals[:, :, k]
+            De .+= h .* (F.Kt === nothing ? Gk : Gk * transpose(F.Kt))
+        end
+        for (m, idx) in enumerate(F.chain_global_idx)
+            idx == e || continue
+            De .+= s .* F.chain_globals[m]
+        end
+        push!(D, De)
+    end
+    for p in eachindex(dense), q in p:length(dense)
+        x = w * dot(D[p], D[q])
+        A[dense[p], dense[q]] += x
+        p == q || (A[dense[q], dense[p]] += x)
+    end
+    for (p, e) in enumerate(dense)
+        U = F.Kt === nothing ? D[p] .* h : (D[p] .* h) * F.Kt
+        Z = D[p] .* s
+        for c in 1:nt
+            _add_cross!(A, e, F.blocks[c], bin_entries[c], view(U, :, c), w)
+            if !isempty(F.previous_blocks)
+                size(F.previous_blocks[c], 2) == 0 ||
+                    _add_cross!(A, e, F.previous_blocks[c], bin_entries[c-1], view(U, :, c), w)
+                size(F.next_blocks[c], 2) == 0 ||
+                    _add_cross!(A, e, F.next_blocks[c], bin_entries[c+1], view(U, :, c), w)
+            end
+            isempty(F.chain_block_idx) || isempty(F.chain_block_idx[c]) ||
+                _add_cross!(A, e, F.chain_blocks[c], F.chain_block_idx[c], view(Z, :, c), w)
+        end
+    end
+    return A
+end
+
+"""
+    _add_regularizer_normal!(A, rows, cols, coeffs) -> A
+
+The regularizer's share of `JᵀJ` (Phase O, Step O.5, Part 2; D15): row by row, the coefficients of the triples on one column are
+summed first, as `_add_regularizer_diagonal!` sums them (a `:D2` or `:D1` row on a scalar has three triples on one column), and the
+product of two such sums is added at each pair of columns, `A[ca, cb] += sa * sb` for every ordered pair, so that `A` stays
+symmetric. The triples of one row are contiguous and the rows increase, as `_regularizer_closed_form` emits them; a row that comes
+back after a later row is refused, as there.
+"""
+function _add_regularizer_normal!(A::Matrix{Float64}, rows::AbstractVector{Int}, cols::AbstractVector{Int},
+                                  coeffs::AbstractVector)
+    n = length(rows)
+    n == 0 && return A
+    seen = zeros(Int, size(A, 1))
+    pos = zeros(Int, size(A, 1))
+    rowcols = Int[]
+    sums = Float64[]
+    m = 1
+    prev = 0
+    while m <= n
+        r = rows[m]
+        r > prev || throw(ArgumentError("_add_regularizer_normal!: the regularizer's triples are not grouped by " *
+                                        "row in increasing order (row $r after row $prev)"))
+        prev = r
+        empty!(rowcols)
+        empty!(sums)
+        while m <= n && rows[m] == r
+            c = cols[m]
+            x = Float64(coeffs[m])
+            if seen[c] == r
+                sums[pos[c]] += x
+            else
+                seen[c] = r
+                push!(rowcols, c)
+                push!(sums, x)
+                pos[c] = length(sums)
+            end
+            m += 1
+        end
+        for b in eachindex(rowcols), a in eachindex(rowcols)
+            A[rowcols[a], rowcols[b]] += sums[a] * sums[b]
+        end
+    end
+    return A
 end

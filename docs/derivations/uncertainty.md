@@ -25,31 +25,27 @@ gradient norm, whose scale is set by the bound widths of whichever variables hap
 ## 2. The normal matrices, without a dense `J`
 
 With `J` the Jacobian of `r_full` (data rows and, when present, regularizer rows) and `J_d` its
-data rows alone,
+data rows alone, `JᵀJ = J_dᵀJ_d + J_rᵀJ_r` (`J_r` the regularizer's rows), and `J_dᵀJ_d` is the sum over the channels of
+`w_c J_cᵀ J_c` (`w_c` the channel's weight itself, not its root, as `sqrt(w_c)` scales its rows).
 
-```
-JᵀJ    = sum_k  (J e_k)ᵀ (J e_k)        assembled column by column
-J_dᵀJ_d = sum_k  (J_d e_k)ᵀ (J_d e_k)
-```
+`normal_matrices` assembles both **from the blocks of the Jacobian, bin by bin** (Phase O, Step O.5;
+`docs/derivations/jacobian.md` Section 5, "The folded form and `JᵀJ` by bins"), and never forms `J`: a dense `J` at `ntheta =
+1280` (the full-resolution two-channel problem) would be **807 MB** (Pitfall 13,
+`dev/phase4A_instructions.md` Section 14 pitfall 13), against a few MB of blocks. Before Step O.5 it formed them from `ntheta`
+unit vectors `e_k`, one `jvp!` and two `jtvp!` each (Phase 4.A, D43); the assembly forms the same matrices, to rounding
+(`1e-13` of `sqrt(JtJ[i,i] JtJ[j,j])`, rows FJ1, FJ2, JT24, WJ9, MC15); Level 2 measured W3's in 0.09 s instead of 3.5 s
+and W1's in 0.7 s instead of 33 s (Phase O spec D1).
 
-`normal_matrices` builds both from `ntheta` unit vectors `e_k`, each costing one `jvp!` (`J e_k`,
-every row) and two `jtvp!` (`Jᵀ(J e_k)` for the first, `J_dᵀ(J_d e_k)` for the second, the second
-built by zeroing `(J e_k)`'s regularizer rows before the second `jtvp!` — a data-rows-only
-`jtvp!` is exactly `J_dᵀ` applied to `J_d e_k`, since `jtvp!`'s regularizer contribution reads only
-the rows past `problem.npixels`, which are now zero). `J` itself is never formed: at `ntheta =
-1280` (the full-resolution two-channel problem, `p = ntheta`) a dense `J` would be **807 MB**
-(Pitfall 13, `dev/phase4A_instructions.md` Section 14 pitfall 13); the block-structured
-`jvp!`/`jtvp!` machinery of `docs/derivations/jacobian.md` costs a few MB of blocks instead. Cost
-is `ntheta` `jvp!` and `2·ntheta` `jtvp!` calls; Level 2 measured 0.6-0.8 s at `ntheta = 128` on
-the full-size two-channel problem (Section 12 row 13), reproduced in this chunk's own hand-off.
+The regularizer's share is added by rows: the coefficients of the triples of one row on one column are summed first (a `:D2`
+row on a scalar has three triples on one column), and the product of two such sums is added at each pair of columns, as
+`_add_regularizer_diagonal!` squares them for the diagonal.
 
-**With no regularizer, `problem.npixels == nrows`**, so "zero the regularizer rows" zeroes an
-*empty* range — `JdtJd` is therefore **bitwise** equal to `JtJ` with no special-casing at all
-(UN2): both matrices are built from literally the same `col` on every column. This is not a
-coincidence pinned after the fact; it falls directly out of the `npixels == nrows` identity, and
-UN1's discrimination revert (a) — skip the zeroing unconditionally — makes `JdtJd` disagree with
-its own dense oracle by 6.4e-5 relative exactly where a regularizer *is* present, which is the
-guard this identity cannot provide on its own.
+**With no regularizer the second matrix is the first, bit for bit**, with no special-casing at all (UN2): `J_dᵀJ_d` is
+`(A + Aᵀ)/2` of the data share `A`, and `JᵀJ` is the same expression of a copy of `A` to which the regularizer's share is
+added; with no triples the copy is untouched, so both are `(A + Aᵀ)/2` of the same array. (Before Step O.5 this fell out of
+`npixels == nrows`: zeroing an empty range of regularizer rows left the same `col` for both products. UN1's discrimination
+revert, skipping the zeroing unconditionally, made `J_dᵀJ_d` disagree with its dense oracle by 6.4e-5 relative where a
+regularizer is present; UN1 and FJ2 hold the regularizer's share to a dense one now.)
 
 ## 3. `gn_decrease`: the Gauss-Newton predicted decrease
 

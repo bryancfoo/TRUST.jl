@@ -8,6 +8,7 @@ using TRUST: jvp!, jtvp!, _full_residuals, _gauss_newton_diagonal, FitJacobian
 import ForwardDiff
 using LinearAlgebra: dot
 using Random: Xoshiro
+include(joinpath(@__DIR__, "..", "fixtures", "folded_fixture.jl"))
 
 # Seven windows (ns): four that meet, a gap, one alone, a gap, two that meet; or seven equal ones that meet.
 function _wj_windows(gap::Bool)
@@ -187,4 +188,54 @@ end
     oracle = _wj_oracle(problem, theta)
     JtJ = normal_matrices(problem, theta)[1]
     @test isapprox(JtJ, transpose(oracle) * oracle; rtol=1e-10)
+end
+
+# ------------------------------------------------------------------------------------------
+# WJ9 and WJ12 (Phase O, Step O.5, spec Section 8): the folded Jacobian and the matrices assembled by bins under the integration
+# (neighbours' blocks, per-bin amplitudes, scalars that are both kernel and chain globals), against test/fixtures/folded_fixture.jl.
+# Bounds as in JT24 to JT26: tight on purpose. Level 2 read at most 4.8e-16 and 8.3e-16 (WJ9), 7.5e-13 (WJ12's steps).
+# ------------------------------------------------------------------------------------------
+
+_wj_three_points(theta) = (theta, theta .+ 0.1 .* cos.(1:length(theta)), theta .- 0.1 .* cos.(1:length(theta)))
+
+@testset "WJ9: the folded Jacobian's products and the assembled matrices, three points" begin
+    for (name, (problem, theta)) in (("plain", _wj_problem()), ("joint, regularized", _wj_problem(; joint=true, regularized=true)))
+        for x in _wj_three_points(theta)
+            m = _ff_products(problem, x)
+            @info "WJ9 $name" m
+            @test m.forward <= 1e-13
+            @test m.adjoint <= 1e-13
+            @test m.all_rows <= 1e-13
+            @test m.data_rows <= 1e-13
+            @test m.same_diagonal
+        end
+        J = jacobian(problem, theta)
+        F = TRUST._folded(J)
+        chans = J isa FitJacobian ? (J,) : J.channels
+        fchans = F isa FitJacobian ? (F,) : F.channels
+        for (a, b) in zip(chans, fchans)
+            @test a.Klambda !== nothing
+            @test b.Klambda === nothing
+            @test b.chain_globals === a.chain_globals
+            @test b.response === a.response
+            @test b.Kt === a.Kt
+            @test !isempty(b.previous_blocks)
+        end
+        @test TRUST._folded(F) === F
+    end
+end
+
+@testset "WJ12: one inner step and whole fits, folded and not, under the integration" begin
+    for (problem, theta) in (_wj_problem(), _wj_problem(; joint=true, regularized=true))
+        for x in _wj_three_points(theta)
+            m = _ff_step(problem, x)
+            @info "WJ12 step" m
+            @test m <= 1e-11
+        end
+    end
+    problem, theta = _wj_problem()
+    m = _ff_fits(problem, theta)
+    @info "WJ12 fits" m
+    @test m.sigma <= 1e-5
+    @test m.of_start <= 1e-12
 end

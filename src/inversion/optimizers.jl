@@ -726,6 +726,9 @@ whichever matching `(FitProblem, FitJacobian)` or `(JointFitProblem, JointFitJac
 actually passed. Left untyped rather than `Jac::Union{FitJacobian,JointFitJacobian}` since a third
 problem type would otherwise need editing this signature too.
 
+**Levenberg-Marquardt passes a folded Jacobian** (Phase O, Step O.5, `_folded`): one without `K_λ`, whose blocks already hold it, which
+`jvp!` and `jtvp!` take as any other.
+
 Spec D28, D37, D34.
 """
 function _cgls(problem::AbstractFitProblem, Jac, r::AbstractVector, gvec::AbstractVector,
@@ -789,6 +792,15 @@ is what chunk 5's own diagnosis measured CGLS needing: a mean of 98.2 of 100 inn
 the 128 x 32 cut-down problem against 8.7 on the toy problem P2 -- the same severe conditioning
 (`spread(d)` of 1.4e3-2.8e3 at the *start*) that motivates `LBFGS`'s own `P`. **This changes the
 CGLS iteration count, not the converged `delta`** (PC4).
+
+**The Jacobian is folded for the inner solver** (Phase O, Step O.5, Part 1): `_folded(Jac)` multiplies `K_λ` into the blocks once per
+Jacobian, and `_cgls` and the Gauss-Newton diagonal take that copy, so that the two products every inner pass makes do not apply `K_λ`
+again; `gvec` and the estimate behind the first `mu` use `Jac` itself. The steps differ from the unfolded form's by rounding, and
+so may the path and the end point of a fit (D20, OQ-77); L-BFGS and noisy descent never see a folded Jacobian.
+
+**A trial step that is not finite is a rejected step** (Phase O, Step O.5, Part 3, D21; [OQ-75](../../dev/open_questions.md#oq-75)):
+if any entry of `delta` is not finite, `mu *= nu`, `nu *= 2.0` and the loop goes on with `y`, `r`, the Jacobian and the trajectory as
+they are; the iteration counts as one and no row is added. `_cgls` is unchanged and still runs to its pass limit first.
 
 `mu`'s update is Nielsen's (Madsen, Nielsen and Tingleff Section 3.2): with predicted reduction
 `pred = 1/2 dot(delta, mu * delta - gvec)` and `rho = (Fold - Fnew) / pred`, a step is accepted
@@ -862,7 +874,8 @@ function solve(problem::AbstractFitProblem, opt::LevenbergMarquardt;
     jtvp!(gvec, problem, Jac, r)
     f_calls_count = 1
     g_calls_count = 1
-    dg = opt.precondition ? _gauss_newton_floor(_gauss_newton_diagonal(problem, Jac)) : nothing
+    folded = _folded(Jac)    # Phase O, Step O.5: K_λ multiplied into the blocks once, for the inner solver and the diagonal
+    dg = opt.precondition ? _gauss_newton_floor(_gauss_newton_diagonal(problem, folded)) : nothing
 
     rng = Xoshiro(opt.seed)
     u = randn(rng, ntheta)
@@ -909,8 +922,15 @@ function solve(problem::AbstractFitProblem, opt::LevenbergMarquardt;
         # (D22 item 3) -- rebuilt here every trial step since mu changes on both an accepted
         # and a rejected step, not only when Jac is rebuilt.
         precond = dg === nothing ? nothing : dg .+ mu
-        delta, niter = _cgls(problem, Jac, r, gvec, mu, opt.cgls_tol, opt.cgls_maxiter; precond=precond)
+        delta, niter = _cgls(problem, folded, r, gvec, mu, opt.cgls_tol, opt.cgls_maxiter; precond=precond)
         cgls_iterations === nothing || push!(cgls_iterations, niter)
+        if !all(isfinite, delta)
+            # A trial step that is not finite is a rejected step (Phase O, Step O.5 Part 3, D21; OQ-75): mu and nu grow, y, r,
+            # the Jacobian and the trajectory stay, and the iteration counts as one.
+            mu *= nu
+            nu *= 2.0
+            continue
+        end
 
         y_new = y .+ delta
         r_new, held_new = _full_residuals_model(problem, y_new)   # Phase O, Step O.3: the model goes to the Jacobian of an accepted step
@@ -927,7 +947,8 @@ function solve(problem::AbstractFitProblem, opt::LevenbergMarquardt;
             Jac = _jacobian(problem, y, JACOBIAN_CHUNK, held_new)
             g_calls_count += 1
             jtvp!(gvec, problem, Jac, r)
-            dg = opt.precondition ? _gauss_newton_floor(_gauss_newton_diagonal(problem, Jac)) : nothing
+            folded = _folded(Jac)
+            dg = opt.precondition ? _gauss_newton_floor(_gauss_newton_diagonal(problem, folded)) : nothing
             mu *= max(1 / 3, 1 - (2 * rho - 1)^3)
             nu = 2.0
 

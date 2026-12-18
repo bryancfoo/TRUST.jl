@@ -2867,8 +2867,8 @@ after `solve`, `fit` computes `gn_decrease(problem, result.theta)` and the near-
 warns when the first exceeds `GN_DECREASE_WARN` or the second reaches `SATURATION_FRACTION`,
 **whatever the stop**, and writes `fit/gn_decrease` into the result file. `converged` means what
 OQ-36 says and is not changed: a converged fit may still warn. The check costs one
-Jacobian and the products of `JᵀJ` formed from it (`normal_matrices`' work), which scale with `ntheta` times the pixel count: about
-1 s at `ntheta = 128` on the two-channel problem, about a minute at `ntheta = 768` on `examples/epw_ablation.toml`'s
+Jacobian and `JᵀJ` assembled from its blocks by bins (Phase O, Step O.5), no longer `ntheta` products on unit vectors, which is
+what took about 1 s at `ntheta = 128` on the two-channel problem and about a minute at `ntheta = 768` on `examples/epw_ablation.toml`'s
 full-resolution problem (Phase 4.B spec D28, measured 2026-09-26, before Phase O).
 
 **The saturation warning** (Phase 4.D spec D5, [OQ-49](../../dev/open_questions.md#oq-49) option

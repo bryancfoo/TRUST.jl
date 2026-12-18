@@ -6,6 +6,9 @@ using TRUST: jvp!, jtvp!, jacobian, _full_residuals, gradient!, _free_entries, _
 import Random
 using LinearAlgebra: dot, cholesky, Symmetric
 using Statistics: median
+using LinearAlgebra: diag
+using Random: Xoshiro
+include(joinpath(@__DIR__, "..", "fixtures", "folded_fixture.jl"))
 
 # UN1-UN6, CS1-CS3 against dev/phase4A_instructions.md Section 10.1's table (spec D43, D45, D46),
 # gated "uncertainty". The fixture is D35's MC fixture (test_joint.jl), copied here and NOT shared
@@ -397,6 +400,44 @@ end
     end
     @test err isa ArgumentError
     @test occursin("decrease = $d0 >", err.msg)
+end
+
+# ------------------------------------------------------------------------------------------
+# UN10 (Phase O, Step O.5): the checks after a fit, from the matrices assembled by bins, against the same quantities formed
+# from Step O.4's construction on unit vectors (test/fixtures/folded_fixture.jl). 1e-12 relative: Level 2 read at most 1.5e-14.
+# ------------------------------------------------------------------------------------------
+
+@testset "UN10: gn_decrease, laplace's deviations and polish's step, against the unit-vector construction" begin
+    jp, theta0 = _un_joint()
+    n = length(theta0)
+    worst = 0.0
+    for x in (theta0 .+ 0.02, [theta0 .+ 0.1 .* randn(Xoshiro(s), n) for s in 1:3]...)
+        A, Ad = _ff_matrices(jp, jacobian(jp, x))
+        f = _free_entries(jp.pspec, x)
+        g = gradient!(zeros(n), jp, x)
+        L = cholesky(Symmetric(A[f, f]))
+        dec = dot(g[f], L \ g[f]) / 4
+        C = inv(L)
+        S = C * Ad[f, f] * C
+        step = zeros(n)
+        step[f] = -(L \ g[f]) / 2
+
+        rel(a, b) = maximum(abs.(a .- b) ./ abs.(b))
+        d_gn = abs(gn_decrease(jp, x) - dec) / abs(dec)
+        lap = laplace(jp, x; max_decrease=Inf)
+        d_post = rel(diag(lap.cov_y_post)[f], diag(C))
+        d_samp = rel(diag(lap.cov_y_samp)[f], diag(S))
+        q = polish(jp, solve(jp, LevenbergMarquardt(; iterations=0); start=x); tol=0.0, maxsteps=1)
+        d_dec = abs(q.decreases[1] - dec) / abs(dec)
+        d_step = maximum(abs, (q.result.theta .- x) .- step) / maximum(abs, step)
+        worst = max(worst, d_gn, d_post, d_samp, d_dec, d_step)
+        @test d_gn <= 1e-12
+        @test d_post <= 1e-12
+        @test d_samp <= 1e-12
+        @test d_dec <= 1e-12
+        @test d_step <= 1e-12
+    end
+    @info "UN10 worst" worst
 end
 
 # ------------------------------------------------------------------------------------------
