@@ -72,13 +72,23 @@ the full-size two-channel problem, Section 12 row 13).
 With no regularizer `problem.npixels == nrows`, so the "data rows only" zeroing is a no-op over an
 empty range and `JdtJd` comes out **bitwise** equal to `JtJ` (UN2) without any special-casing.
 
+The Jacobian is evaluated once, here, and `_normal_matrices` forms the two matrices from it (Phase O, Step O.4); the checks
+after a fit (`gn_decrease`, `polish`, `laplace`) hold a Jacobian already and call `_normal_matrices` or `_normal_matrix`.
+
 Spec D43.
 """
-function normal_matrices(problem::AbstractFitProblem, theta::AbstractVector)
+normal_matrices(problem::AbstractFitProblem, theta::AbstractVector) =
+    _normal_matrices(problem, jacobian(problem, theta))
+
+"""
+    _normal_matrices(problem::AbstractFitProblem, Jac) -> (JtJ, JdtJd)
+
+`normal_matrices`'s loop over unit vectors for a Jacobian already evaluated (Phase O, Step O.4), moved as it stood.
+"""
+function _normal_matrices(problem::AbstractFitProblem, Jac)
     pspec = problem.pspec
     ntheta = pspec.ntheta
     nrows = problem.npixels + (problem.regularizer === nothing ? 0 : problem.regularizer.nrows)
-    Jac = jacobian(problem, theta)
 
     JtJ = zeros(Float64, ntheta, ntheta)
     JdtJd = zeros(Float64, ntheta, ntheta)
@@ -105,6 +115,33 @@ function normal_matrices(problem::AbstractFitProblem, theta::AbstractVector)
 end
 
 """
+    _normal_matrix(problem::AbstractFitProblem, Jac) -> JtJ
+
+`_normal_matrices`'s first matrix alone (Phase O, Step O.4): the same loop without the product for `J_dᵀJ_d`, which
+`gn_decrease` and `polish` do not read, and the same symmetrization; `===` the first value of `_normal_matrices`.
+"""
+function _normal_matrix(problem::AbstractFitProblem, Jac)
+    pspec = problem.pspec
+    ntheta = pspec.ntheta
+    nrows = problem.npixels + (problem.regularizer === nothing ? 0 : problem.regularizer.nrows)
+
+    JtJ = zeros(Float64, ntheta, ntheta)
+    v = zeros(Float64, ntheta)
+    col = Vector{Float64}(undef, nrows)
+    out = Vector{Float64}(undef, ntheta)
+
+    for k in 1:ntheta
+        v[k] = 1.0
+        jvp!(col, problem, Jac, v)
+        jtvp!(out, problem, Jac, col)
+        JtJ[:, k] .= out
+        v[k] = 0.0
+    end
+
+    return (JtJ + JtJ') / 2
+end
+
+"""
     GN_DECREASE_WARN
 
 `1e-2`: the Gauss-Newton predicted decrease above which `fit(deck)` warns that its result may not
@@ -128,14 +165,17 @@ the quadratic model's own predicted decrease at that step is exactly `gᵀ(JᵀJ
 units, where a change of 1 is one σ** (OQ-36), so this threshold means the same thing on every
 problem.
 
+One residual vector and one Jacobian, at `theta` (Phase O, Step O.4): `JᵀJ` from `_normal_matrix` and the gradient from the
+same pair, where they were two Jacobians and three sets of products.
+
 Spec D43.
 """
 function gn_decrease(problem::AbstractFitProblem, theta::AbstractVector)
     pspec = problem.pspec
-    JtJ, _ = normal_matrices(problem, theta)
+    r, Jac = _residuals_jacobian(problem, theta)
+    JtJ = _normal_matrix(problem, Jac)
     f = _free_entries(pspec, theta)
-    g = zeros(Float64, pspec.ntheta)
-    gradient!(g, problem, theta)
+    g = _gradient!(zeros(Float64, pspec.ntheta), problem, Jac, r)
     gf = g[f]
     return dot(gf, cholesky(Symmetric(JtJ[f, f])) \ gf) / 4
 end
@@ -156,6 +196,9 @@ The returned `result` is `_build_result` at the polished theta: the original sol
 `elapsed` includes the polish; the trajectory gains one row per **accepted** polish step, numbered
 after the solve's last. No new status symbol.
 
+One residual vector and one Jacobian for each θ it visits (Phase O, Step O.4): the model of a trial that is accepted goes to the
+Jacobian of the next step and its residuals to the gradient there.
+
 Spec D43.
 """
 function polish(problem::AbstractFitProblem, result::FitResult; tol::Real=1e-6, maxsteps::Integer=10)
@@ -165,15 +208,15 @@ function polish(problem::AbstractFitProblem, result::FitResult; tol::Real=1e-6, 
     trajectory = copy(result.trajectory)
     decreases = Float64[]
 
-    r = _full_residuals(problem, theta)
+    r, held = _full_residuals_model(problem, theta)
     Ocur = sum(abs2, r)
     last_iter = isempty(trajectory) ? -1.0 : trajectory[end].iteration
 
     for step in 1:maxsteps
         f = _free_entries(pspec, theta)
-        JtJ, _ = normal_matrices(problem, theta)
-        g = zeros(Float64, pspec.ntheta)
-        gradient!(g, problem, theta)
+        Jac = _jacobian(problem, theta, JACOBIAN_CHUNK, held)
+        JtJ = _normal_matrix(problem, Jac)
+        g = _gradient!(zeros(Float64, pspec.ntheta), problem, Jac, r)
         gf = g[f]
         Jff = cholesky(Symmetric(JtJ[f, f]))
         dec = dot(gf, Jff \ gf) / 4
@@ -187,10 +230,11 @@ function polish(problem::AbstractFitProblem, result::FitResult; tol::Real=1e-6, 
         accepted = false
         theta_new = theta
         r_new = r
+        held_new = held
         Onew = Ocur
         while alpha >= 1 / 1024
             theta_new = theta .+ alpha .* s
-            r_new = _full_residuals(problem, theta_new)
+            r_new, held_new = _full_residuals_model(problem, theta_new)
             Onew = sum(abs2, r_new)
             if Onew <= Ocur
                 accepted = true
@@ -206,6 +250,7 @@ function polish(problem::AbstractFitProblem, result::FitResult; tol::Real=1e-6, 
 
         theta = theta_new
         r = r_new
+        held = held_new
         Ocur = Onew
         last_iter += 1
         push!(trajectory, (iteration=last_iter, objective=Onew,
@@ -267,21 +312,27 @@ with `near_bound[name]` set (Pitfall 33).
 posterior form** (Pitfall 35): with no regularizer `JdtJd == JtJ` bitwise and the two agree (UN2);
 with one they differ (UN4).
 
+One residual vector and one Jacobian (Phase O, Step O.4): the decrease is formed first, from `JᵀJ` and the gradient, then the
+refusal, then the covariances from the same two matrices; the errors come in the order they did.
+
 Spec D45.
 """
 function laplace(problem::AbstractFitProblem, theta::AbstractVector; max_decrease::Real=1e-2)
     pspec = problem.pspec
-    d = gn_decrease(problem, theta)
+    r, Jac = _residuals_jacobian(problem, theta)
+    JtJ, JdtJd = _normal_matrices(problem, Jac)
+    f = _free_entries(pspec, theta)
+    g = _gradient!(zeros(Float64, pspec.ntheta), problem, Jac, r)
+    gf = g[f]
+    L = cholesky(Symmetric(JtJ[f, f]))
+    d = dot(gf, L \ gf) / 4
     d > max_decrease && throw(ArgumentError(
         "laplace: theta is not at a minimum (Gauss-Newton predicted decrease = $d > $max_decrease); " *
         "run polish first"))
 
-    JtJ, JdtJd = normal_matrices(problem, theta)
-    f = _free_entries(pspec, theta)
-
     cov_y_post = fill(NaN, pspec.ntheta, pspec.ntheta)
     cov_y_samp = fill(NaN, pspec.ntheta, pspec.ntheta)
-    C = inv(cholesky(Symmetric(JtJ[f, f])))
+    C = inv(L)
     cov_y_post[f, f] .= C
     cov_y_samp[f, f] .= C * JdtJd[f, f] * C
 

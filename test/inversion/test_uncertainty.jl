@@ -355,6 +355,51 @@ end
 end
 
 # ------------------------------------------------------------------------------------------
+# UN7-UN9 (Phase O, Step O.4): one Jacobian in the checks after a fit. All `===`; they hold
+# today's behaviour, so they pass before the change too.
+# ------------------------------------------------------------------------------------------
+
+@testset "UN7: gn_decrease is dot(gf, cholesky(JtJ[f, f]) \\ gf) / 4 from the public pieces, bitwise" begin
+    for theta in (_UN_THETA_START, _UN_THETA_STAR)
+        JtJ, _ = normal_matrices(_UN_JP, theta)
+        f = _free_entries(_UN_JP.pspec, theta)
+        g = zeros(_UN_JP.pspec.ntheta)
+        gradient!(g, _UN_JP, theta)
+        gf = g[f]
+        @test gn_decrease(_UN_JP, theta) === dot(gf, cholesky(Symmetric(JtJ[f, f])) \ gf) / 4
+    end
+end
+
+@testset "UN8: polish's second step stands on the model of the theta it stands at" begin
+    r2 = solve(_UN_JP, LevenbergMarquardt(iterations=2); start=_UN_THETA_START)
+    pol = polish(_UN_JP, r2)
+    pol1 = polish(_UN_JP, r2; maxsteps=1)
+    @test length(pol.decreases) >= 2
+    @test length(pol1.decreases) == 1
+    @test pol.decreases[1] === gn_decrease(_UN_JP, r2.theta)
+    @test pol.decreases[2] === gn_decrease(_UN_JP, pol1.result.theta)
+end
+
+@testset "UN9: laplace is gn_decrease, then the inverse of the same JtJ; the refusal names gn_decrease's number" begin
+    lap = laplace(_UN_JP, _UN_THETA_STAR)
+    JtJ, _ = normal_matrices(_UN_JP, _UN_THETA_STAR)
+    f = _free_entries(_UN_JP.pspec, _UN_THETA_STAR)
+    @test lap.decrease === gn_decrease(_UN_JP, _UN_THETA_STAR)
+    @test lap.cov_y_post[f, f] == inv(cholesky(Symmetric(JtJ[f, f])))
+    @test all(isnan, lap.cov_y_post[.!f, :])
+
+    d0 = gn_decrease(_UN_JP, _UN_THETA_START)
+    err = try
+        laplace(_UN_JP, _UN_THETA_START)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin("decrease = $d0 >", err.msg)
+end
+
+# ------------------------------------------------------------------------------------------
 # CS1: the scan on channel 2
 # ------------------------------------------------------------------------------------------
 
