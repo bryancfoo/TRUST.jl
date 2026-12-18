@@ -263,6 +263,9 @@ _wanted(name::AbstractString) = isempty(_TRUST_TESTS_TOKENS) ||
     if _wanted("regularizer piecewise")
         @safetestset "regularizer piecewise" begin include("inversion/test_regularizer_piecewise.jl") end
     end
+    if _wanted("precompile example")
+        @safetestset "precompile example" begin include("test_precompile.jl") end
+    end
 end
 
 # The slow tier (conventions.md 8.6). test/slow/ carries its OWN environment, because its files
