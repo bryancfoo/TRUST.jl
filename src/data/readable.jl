@@ -236,7 +236,7 @@ function _readable_bin_edges(@nospecialize(problem::AbstractFitProblem), axis::A
 end
 
 """
-    _readable_channels!(f, result::FitResult, problem::AbstractFitProblem) -> nothing
+    _readable_channels!(f, result::FitResult, problem::AbstractFitProblem; models) -> nothing
 
 `channels/<name>/` for each channel of `result`, in order (Phase 4.M spec D10): `lambda_nm` from the
 fitted experiment's axis; `data`, `sigma` and `mask` (`UInt8`) the channel problem's own, every

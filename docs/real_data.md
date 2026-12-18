@@ -133,9 +133,12 @@ the same fitted-variable, dependent, instrument, regularizer and optimizer machi
 already builds and tests.
 
 **Thread it.** The Jacobian's cost is the per-bin dual pass, and `foreach_bin!` parallelizes it
-across `Threads.nthreads()`; Level 2 measured **3.4×** from `-t 8` on this workload (the
-per-bin Jacobian, 39.8 ms → 11.8 ms single call, `dev/phase3_overall_summary.md`). A real fit,
-run from the command line, should be started as
+across `Threads.nthreads()`. Measured at the close of Phase O (2026-12-18, 48 logical cores shared with other jobs, load about
+19) on the test problem shaped like a seven-ion ion-acoustic deck (47 bins by 586 wavelengths), `-t 8` takes a Jacobian from
+2.59 s to 0.345 s (**7.5×**), and a fit of eleven iterations from 30.4 s to 8.1 s (**3.7×**; what no thread shares is the serial
+part of each step). `slice_scatter` uses the threads too: its windows are independent problems and run side by side, so 768
+windows take 1.26 s at eight threads against 6.0 s at one (4.8×; they took 11.1 s at eight threads before Phase O, since one bin
+gives `foreach_bin!` nothing to share out). A real fit, run from the command line, should be started as
 
 ```
 julia --project=. -t 8 -e 'using TRUST; fit("shot12345.toml")'

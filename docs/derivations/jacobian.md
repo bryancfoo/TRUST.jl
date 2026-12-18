@@ -102,7 +102,8 @@ specializes on once. When `n_j > C`, a bin needs `⌈n_j / C⌉` sweeps; within 
 only the seed positions in `(sC, (s+1)C]` carry a one-hot partial — every other entry, including
 ones seeded in an *earlier* sweep of the *same* bin, carries an all-zero-partial dual, rebuilt
 fresh each sweep rather than mutated (`ForwardDiff.Dual` is immutable, and a stale nonzero partial
-surviving into the wrong sweep is exactly Pitfall 6's failure mode).
+surviving into the wrong sweep is exactly Pitfall 6's failure mode). (Under a `TimeBinIntegration` the window pass takes
+`3 * JACOBIAN_CHUNK` at a time and leaves out the rows nothing fitted can move: `time_bin_integration.md` Section 3.)
 
 After the sweep, each entry of the dual output column `P[:,j]` carries `C` partials, indexed by
 seed position within the sweep. The split (not an accumulation, a slice): partial at position `k`

@@ -313,6 +313,21 @@ than a tenth of a percent of the distribution. `docs/derivations/hermite.md` giv
 series stays positive (`c4` between 0 and 1/24, `|c3|` up to about 0.06) as advice for a deck's bounds.
 Every other fit is exactly what it was.
 
+**Phase O (speed) is complete.** The package gives the same numbers and takes less time. On a test problem shaped like a
+seven-ion ion-acoustic deck (47 bins by 586 wavelengths, the gain, Levenberg–Marquardt), the command a user types,
+`julia --project=. -t 8 -e 'using TRUST; fit("deck.toml")'`, took 257 s and 259 s before the phase and takes 38 s and 38 s now
+(two runs each, 48 logical cores shared with other jobs at load about 19, 2026-12-18), of which most is compilation (the
+first calls alone took 27 s, measured separately). Where it went: sums over species that allocated at every wavelength, an error function computed several times, a
+forward model evaluated twice for every Jacobian, `JᵀJ` formed by unit vectors and not by bins, the blur multiplied in at every
+inner pass, the time-bin integration's spectrum evaluated three or four times, and the windows of `slice_scatter` fitted one
+after another (now side by side: 4.8× from one thread to eight on 768 windows). **The results are the same to the last bit, with these
+exceptions, which the tests hold to rounding:** the last digits of a Levenberg–Marquardt step, and so of what is computed
+from it (the end point of a fit, a check after it, `slice_scatter`'s numbers), may move, to about 1e-9 of a step and 1e-5 of a
+standard deviation; a Jacobian under the time-bin integration where the deck binds a shape's exponent or an ion's charge beside
+more than eight parameters moves by at most 1e-13 of its largest entry; and a Levenberg–Marquardt step that is not a number
+(which could end a fit restarted at a minimum with an error) is now a rejected step. `docs/derivations/jacobian.md`,
+`uncertainty.md`, `time_bin_integration.md`.
+
 The package was named OTIS until 2026-10-18. Files it wrote under that name carry layout
 versions spelled `otis-…`; every reader accepts that spelling for the same layout number and
 reports the canonical `trust-…` string, and every writer emits only `trust-…`. Decks that say
@@ -342,10 +357,30 @@ julia --project -t auto
 launches Julia with all available threads. Call `pin_blas_threads()` before a large evaluation:
 TRUST threads over time bins itself, and BLAS on many threads oversubscribes the machine against
 it. **Thread a real fit**: the Jacobian's cost is the per-bin dual pass, which `foreach_bin!`
-parallelizes, measured at 3.4× from `-t 8` (`docs/real_data.md`); start one with
+parallelizes, and `slice_scatter` fits its windows side by side. On the test problem shaped like a seven-ion
+ion-acoustic deck (47 bins by 586 wavelengths; 48 logical cores shared with other jobs; 2026-12-18), `-t 8` takes
+a Jacobian from 2.59 s to 0.345 s (7.5×), a fit of eleven iterations from 30.4 s to 8.1 s (3.7×: what no thread
+shares is the serial part of each step) and 768 windows of `slice_scatter` from 6.0 s to 1.26 s (4.8×)
+(`docs/real_data.md`); start one with
 
 ```
 julia --project=. -t 8 -e 'using TRUST; fit("shot12345.toml")'
 ```
 
 not a bare `julia --project=.`.
+
+**The first run of a session waits.** Julia compiles a function the first time it is called with a new kind of
+argument, and a fit calls hundreds. On the same test problem at eight threads, the first read of the deck, build of the
+problem, residuals, Jacobian, solver step and check took 122 s together before Phase O and take 27 s now (`bcc92cb` and the
+package as it is, 2026-12-18, load about 19); the second call of each takes under 1.4 s now. The package saves part of its compiled
+code when it is installed or changed: while Julia writes the package's compiled file, TRUST runs one small synthetic fit
+(`src/precompile_example.jl`), so that the part of the compilation that does not depend on the deck is already done. Precompiling
+takes about 35 s longer (82 s against 48 s) and `using TRUST` about half a second longer to load. **To leave the example out**, set
+`TRUST_PRECOMPILE_WORKLOAD=0` while the package is precompiled. Julia does not track the variable: changing it alone changes
+nothing until the package is precompiled again, which
+
+```
+julia --project=. -e 'Base.compilecache(Base.identify_package("TRUST"))'
+```
+
+does, with the variable set or unset as you want the new file to be.
