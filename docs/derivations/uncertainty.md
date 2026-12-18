@@ -259,6 +259,13 @@ its *data* blurred in time while its *model* is not — the same approximation O
 detector slice fitted on its own" already makes, stated here and accepted for this phase, not
 corrected.
 
+**The windows are independent problems, so they run side by side** (Phase O, Step O.6): `slice_scatter` hands its windows
+to `foreach_window!`, one task a window, and each window writes only its own index of the arrays made before the loop
+(`near_bound` is collected in one `Vector{Bool}` a variable and made into `BitVector`s afterwards, since a `BitVector`
+packs 64 entries into one word) and its own copy of the window sections (`_window_sections`). Nothing a window reads is
+written by another, so every number is the same to the last bit whatever the number of threads; where the optimizer prints
+progress the windows run in order, so that the lines do.
+
 ### 9.3 The detrended spread
 
 Per coarse bin `k` and free variable, over that bin's own `m` fine-window estimates `y` at times

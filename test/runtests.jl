@@ -248,6 +248,9 @@ _wanted(name::AbstractString) = isempty(_TRUST_TESTS_TOKENS) ||
     if _wanted("scatter real deck")
         @safetestset "scatter real deck" begin include("config/test_scatter_real.jl") end
     end
+    if _wanted("parallel windows")
+        @safetestset "parallel windows" begin include("config/test_scatter_parallel.jl") end
+    end
     if _wanted("noise")
         @safetestset "noise" begin include("instrument/test_noise.jl") end
     end

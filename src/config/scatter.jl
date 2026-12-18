@@ -84,10 +84,29 @@ On a deck without intervals or held series every field the scatter returned befo
 bitwise what it was: the window fits are the same fits, and the quantiles are computed from the same
 values.
 
+**The windows run side by side** (Phase O, Step O.6) on the threads Julia was started with, one task a
+window (`foreach_window!`); each is a problem of its own, so **the numbers do not depend on the number
+of threads**. Where `optimizer` prints progress lines the windows run one after another, so that the
+lines come in order; warnings from inside a window may come in any order. A session of several threads
+calls `pin_blas_threads()` first, as `fit(deck)` does: `slice_scatter` does not set the number of BLAS
+threads (`conventions.md` 6.6).
+
 Spec D51; Phase 4.N spec D3 to D6.
 """
 function slice_scatter(deck::Deck, result::FitResult;
     optimizer::AbstractOptimizer=LevenbergMarquardt(), tol::Real=1e-6)
+    return _slice_scatter(deck, result, optimizer, tol, :auto)
+end
+
+"""
+    _slice_scatter(deck, result, optimizer, tol, scheduler::Symbol) -> ScatterResult
+
+`slice_scatter`'s body; `scheduler` is `foreach_window!`'s (`:auto`, `:serial` or `:tasks`), which the
+public function leaves at `:auto`. Where `optimizer` prints progress the windows run in order whatever
+`scheduler` says (`_window_scheduler`).
+"""
+function _slice_scatter(deck::Deck, result::FitResult, optimizer::AbstractOptimizer, tol::Real,
+    scheduler::Symbol)
     s = deck.sections
 
     s["fit_regions"] === nothing && throw(ArgumentError(
@@ -226,7 +245,9 @@ function slice_scatter(deck::Deck, result::FitResult;
     status = Vector{Symbol}(undef, n_fine)
     decrease = Vector{Float64}(undef, n_fine)
     values = Dict{String,Vector{Float64}}(name => Vector{Float64}(undef, n_fine) for name in free)
-    near_bound = Dict{String,BitVector}(name => falses(n_fine) for name in free)
+    # one Vector{Bool} a variable while the windows run, not a BitVector: a BitVector packs 64 entries into one
+    # word, and two tasks writing neighbours would lose one of them; the BitVectors are made after the loop
+    near = Dict{String,Vector{Bool}}(name => fill(false, n_fine) for name in free)
     # Phase 4.M spec D13 (OQ-63 item 5): each window's data, sigma, mask and model, one column per
     # window, and its chi2, kept for write_readable.
     win_data = [Matrix{Float64}(undef, length(fine_data[c].lambda), n_fine) for c in 1:nchannels]
@@ -235,42 +256,17 @@ function slice_scatter(deck::Deck, result::FitResult;
     win_model = [Matrix{Float64}(undef, length(fine_data[c].lambda), n_fine) for c in 1:nchannels]
     win_chi2 = Vector{Float64}(undef, n_fine)
 
-    # D51 step 5: each fine window, its own one-bin joint fit, LM then polish.
-    for jj in 1:n_fine
-        k = coarse_bin[jj]
-        onebin = Vector{StreakData}(undef, nchannels)
-        for c in 1:nchannels
-            d = fine_data[c]
-            onebin[c] = StreakData(; lambda_m=d.lambda, t_s=[t_fine[jj]], image=d.image[:, jj:jj],
-                sigma=d.sigma === nothing ? nothing : d.sigma[:, jj:jj],
-                mask=d.mask === nothing ? nothing : d.mask[:, jj:jj])
-        end
-        for name in toggled
-            sw["fit_variables"][name]["vary"] = member[name][k]
-        end
-        held_j = hold === nothing ? nothing :
-                 Dict{String,Vector{Float64}}(name => [held[name][jj]] for name in held_names if member[name][k])
-        problem_j, _, _ = _assemble_problem(sw, chan_list, onebin, probes, collections, AveragingRegion[];
-            held=held_j)
-        start = flatten(problem_j.pspec, [name => [result.values[name][k]] for name in free_in[k]])
-        fit_j = solve(problem_j, optimizer; start=start)
-        pol = polish(problem_j, fit_j; tol=tol)
-        status[jj] = fit_j.status
-        decrease[jj] = pol.decreases[end]
-        for name in free
-            member[name][k] || (values[name][jj] = NaN; continue)
-            values[name][jj] = pol.result.values[name][1]
-            near_bound[name][jj] = pol.result.near_bound[name][1]
-        end
-        for c in 1:nchannels
-            ch = _channel_problem(problem_j, c)
-            win_data[c][:, jj] = ch.data.image
-            win_sigma[c][:, jj] = ch.sigma
-            win_mask[c][:, jj] = ch.mask
-            win_model[c][:, jj] = measure(pol.result.experiments[c])
-        end
-        win_chi2[jj] = pol.result.chi2
+    # D51 step 5: each fine window, its own one-bin joint fit, LM then polish. Phase O, Step O.6: side by side.
+    # Everything a window reads is in `inp` and only read; every array it writes is in `out`, at its own index
+    # (column) -- the window sections are its own copy (_window_sections). `inp` and `out` are assigned once,
+    # so the closure shares no variable that is assigned afterwards.
+    inp = (; sw, toggled, member, held, held_names, hold_given=hold !== nothing, fine_data, t_fine, coarse_bin,
+        chan_list, probes, collections, result, free, free_in, optimizer, tol, nchannels)
+    out = (; status, decrease, values, near, win_data, win_sigma, win_mask, win_model, win_chi2)
+    foreach_window!(n_fine; scheduler=_window_scheduler(optimizer, scheduler)) do jj
+        _scatter_window!(out, inp, jj)
     end
+    near_bound = Dict{String,BitVector}(name => BitVector(near[name]) for name in free)
 
     # D51 step 6: the detrended spread, per coarse bin and free variable, over that bin's own
     # fine windows -- never divided by sqrt(m). Phase 4.N spec D6: beside it the 16th, 50th and 84th
@@ -301,4 +297,73 @@ function slice_scatter(deck::Deck, result::FitResult;
     return ScatterResult(copy(result.theta), m, t_fine, coarse_bin, counts, status, decrease,
         values, near_bound, s_stat, n_near_bound, win_data, win_sigma, win_mask, win_model, win_chi2,
         held, p16, p50, p84)
+end
+
+"""
+    _window_scheduler(optimizer, scheduler::Symbol) -> Symbol
+
+`:serial` where `optimizer` prints progress lines (`_progress_on`), so that the lines of the windows come in
+order, and `scheduler` otherwise (Phase O D16).
+"""
+_window_scheduler(optimizer::AbstractOptimizer, scheduler::Symbol) =
+    _progress_on(optimizer) ? :serial : scheduler
+
+"""
+    _window_sections(sw, toggled, member, k) -> Dict
+
+A deep copy of the window sections `sw` with the `vary` flag of every variable in `toggled` set to whether
+coarse bin `k` lies in its interval (`member[name][k]`). **Never writes into `sw`**: the windows run side by
+side, and each uses its own copy.
+"""
+function _window_sections(sw::AbstractDict, toggled::AbstractVector{String}, member::AbstractDict, k::Integer)
+    mine = deepcopy(sw)
+    for name in toggled
+        mine["fit_variables"][name]["vary"] = member[name][k]
+    end
+    return mine
+end
+
+"""
+    _scatter_window!(out, inp, jj) -> nothing
+
+Fine window `jj` of `slice_scatter`: its one-bin joint fit, Levenberg--Marquardt (or `inp.optimizer`) then
+`polish`, written at index `jj` of the arrays of `out` and nowhere else. `inp` holds what the window reads and
+never writes. A function of its own and not a closure, because a name assigned in the body and also used
+outside it would be one variable shared by every task.
+"""
+function _scatter_window!(out::NamedTuple, inp::NamedTuple, jj::Int)
+    (; toggled, member, held, held_names, fine_data, t_fine, coarse_bin, chan_list, probes, collections,
+        result, free, free_in, optimizer, tol, nchannels) = inp
+    k = coarse_bin[jj]
+    onebin = Vector{StreakData}(undef, nchannels)
+    for c in 1:nchannels
+        d = fine_data[c]
+        onebin[c] = StreakData(; lambda_m=d.lambda, t_s=[t_fine[jj]], image=d.image[:, jj:jj],
+            sigma=d.sigma === nothing ? nothing : d.sigma[:, jj:jj],
+            mask=d.mask === nothing ? nothing : d.mask[:, jj:jj])
+    end
+    sections = _window_sections(inp.sw, toggled, member, k)
+    held_j = !inp.hold_given ? nothing :
+             Dict{String,Vector{Float64}}(name => [held[name][jj]] for name in held_names if member[name][k])
+    problem_j, _, _ = _assemble_problem(sections, chan_list, onebin, probes, collections, AveragingRegion[];
+        held=held_j)
+    start = flatten(problem_j.pspec, [name => [result.values[name][k]] for name in free_in[k]])
+    fit_j = solve(problem_j, optimizer; start=start)
+    pol = polish(problem_j, fit_j; tol=tol)
+    out.status[jj] = fit_j.status
+    out.decrease[jj] = pol.decreases[end]
+    for name in free
+        member[name][k] || (out.values[name][jj] = NaN; continue)
+        out.values[name][jj] = pol.result.values[name][1]
+        out.near[name][jj] = pol.result.near_bound[name][1]
+    end
+    for c in 1:nchannels
+        ch = _channel_problem(problem_j, c)
+        out.win_data[c][:, jj] = ch.data.image
+        out.win_sigma[c][:, jj] = ch.sigma
+        out.win_mask[c][:, jj] = ch.mask
+        out.win_model[c][:, jj] = measure(pol.result.experiments[c])
+    end
+    out.win_chi2[jj] = pol.result.chi2
+    return nothing
 end

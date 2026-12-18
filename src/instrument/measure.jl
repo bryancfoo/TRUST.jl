@@ -1,10 +1,10 @@
 # ideal_streak, measure and the per-bin kernel; foreach_bin! and BinCache, the loop over time
-# bins, and pin_blas_threads. This is the only file in the package that mentions threads
-# (conventions.md Section 6). Spec D16, D17.
+# bins, foreach_window!, the loop over slice_scatter's windows, and pin_blas_threads. This is the only
+# file in the package that mentions threads (conventions.md Section 6). Spec D16, D17; Phase O D16.
 
 using LinearAlgebra: mul!
 using LinearAlgebra.BLAS: set_num_threads, get_num_threads
-using OhMyThreads: @tasks, DynamicScheduler
+using OhMyThreads: @tasks, DynamicScheduler, tforeach
 
 """
     _effect_eltype(e::AbstractInstrumentEffect) -> Type
@@ -68,8 +68,8 @@ _make_cache(::Type{FT}, nlambda::Integer) where {FT} = BinCache{FT}(Vector{FT}(u
     foreach_bin!(kernel!, nbins::Integer, cache_factory; scheduler::Symbol = :auto)
 
 Calls `kernel!(j, cache)` once for every `j` in `1:nbins`. `cache_factory()` is called once per
-task and its result passed to every call that task makes. **This is the only function in the
-package that mentions threads or chunking** (`conventions.md` 6.2); caches are per task, never
+task and its result passed to every call that task makes. **This is one of the two functions in the
+package that mention threads or chunking, the other being `foreach_window!`** (`conventions.md` 6.2); caches are per task, never
 selected by the running task's own thread number (`conventions.md` 6.3, Pitfall 1: never index
 a cache by the identifier `Threads` assigns the current thread). `scheduler` is `:auto` (the
 default) or `:serial`.
@@ -97,6 +97,70 @@ function foreach_bin!(kernel!, nbins::Integer, cache_factory; scheduler::Symbol=
             @local cache = cache_factory()
             kernel!(j, cache)
         end
+    end
+    return nothing
+end
+
+"""
+    foreach_window!(kernel!, nwindows::Integer; scheduler::Symbol = :auto)
+
+Calls `kernel!(j)` once for every `j` in `1:nwindows`, side by side where there are threads, and
+returns `nothing`. The loop of `slice_scatter` (Step O.6): every window is a problem of its own,
+and one bin gives `foreach_bin!` nothing to share out. **With `foreach_bin!`, one of the two
+functions in the package that mention threads** (`conventions.md` 6.2); no cache is handed over, a
+window builds its own problem.
+
+`scheduler` is `:auto` (a plain loop where Julia has one thread, tasks otherwise), `:serial` (the
+plain loop, in order) or `:tasks` (tasks, on one thread too: the fast suite runs on one thread and
+reaches the parallel code this way). Another name throws an `ArgumentError`. With tasks there is
+one task per window, taken up as threads get free (`DynamicScheduler(; chunking = false)`), since
+windows take unequal times.
+
+**Errors.** The loop stops at the first window that fails, as a plain loop does, and its exception
+is the one thrown. With tasks every task catches what its window throws and stores it at the
+window's index; a window above the lowest index that has failed so far is not started, one below
+it still runs, and when every task is done the exception of the lowest failed window is thrown as
+it is, not wrapped in a `TaskFailedException` or a `CompositeException`. The lowest failed index is
+one `Threads.Atomic{Int}`, written with `atomic_min!`: it is no reduction, and no number depends on
+it. An `InterruptException`, in a window or in the call that waits, starts no further window and is
+passed on.
+"""
+function foreach_window!(kernel!, nwindows::Integer; scheduler::Symbol=:auto)
+    scheduler in (:auto, :serial, :tasks) || throw(ArgumentError(
+        "foreach_window!: scheduler must be :auto, :serial or :tasks; got :$scheduler"))
+    if scheduler === :serial || (scheduler === :auto && Threads.nthreads() == 1)
+        for j in 1:nwindows
+            kernel!(j)
+        end
+        return nothing
+    end
+    failure = Vector{Any}(nothing, nwindows)       # the exception of window j, written by its own task only
+    lowest = Threads.Atomic{Int}(typemax(Int))
+    interrupted = Threads.Atomic{Bool}(false)
+    try
+        tforeach(1:nwindows; scheduler=DynamicScheduler(; chunking=false)) do j
+            (interrupted[] || j > lowest[]) && return
+            try
+                kernel!(j)
+            catch e
+                failure[j] = e
+                if e isa InterruptException
+                    interrupted[] = true
+                else
+                    Threads.atomic_min!(lowest, j)
+                end
+            end
+            return
+        end
+    catch e
+        e isa InterruptException && (interrupted[] = true)
+        rethrow()
+    end
+    for e in failure
+        e isa InterruptException && throw(e)
+    end
+    for e in failure
+        e === nothing || throw(e)
     end
     return nothing
 end
