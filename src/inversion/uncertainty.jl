@@ -215,7 +215,7 @@ function polish(problem::AbstractFitProblem, result::FitResult; tol::Real=1e-6, 
     elapsed = result.elapsed + (time() - t0)
     polished = _build_result(problem, theta, Ocur, trajectory, result.converged, result.status,
         result.iterations, result.f_calls, result.g_calls, elapsed, result.optimizer;
-        termination=result.termination)
+        termination=result.termination, r=r)
 
     return (; result=polished, decreases=decreases)
 end

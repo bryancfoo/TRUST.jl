@@ -109,17 +109,18 @@ function write_readable(path::AbstractString, @nospecialize(result::FitResult),
 end
 
 """
-    _write_readable(path, result, problem; deck, laplace, scatter, source, gn_decrease) -> path
+    _write_readable(path, result, problem; deck, laplace, scatter, source, gn_decrease, models) -> path
 
-`write_readable`'s body, with the two keywords `fit(deck)` passes and a script does not (Phase 4.M
+`write_readable`'s body, with the keywords `fit(deck)` passes and a script does not (Phase 4.M
 spec D6): `source`, `"fit"` or `"write_readable"`, and `gn_decrease`, `nothing` or the number written
-as `fit/gn_decrease`.
+as `fit/gn_decrease`; and (Phase O, Step O.3, part E) `models`, one `Matrix{Float64}` per channel, the model
+`fit(deck)` has evaluated for `result.jld2` and hands to this file as well. Empty means `measure` is evaluated here.
 """
 function _write_readable(path::AbstractString, @nospecialize(result::FitResult),
     @nospecialize(problem::AbstractFitProblem);
     deck::Union{Nothing,AbstractString}=nothing, laplace::Union{Nothing,LaplaceResult}=nothing,
     scatter::Union{Nothing,ScatterResult}=nothing, source::AbstractString="write_readable",
-    gn_decrease::Union{Nothing,Real}=nothing)
+    gn_decrease::Union{Nothing,Real}=nothing, models::Vector{Matrix{Float64}}=Matrix{Float64}[])
     _check_readable_problem(result, problem)
     if laplace !== nothing
         laplace.theta == result.theta || throw(ArgumentError(
@@ -164,7 +165,7 @@ function _write_readable(path::AbstractString, @nospecialize(result::FitResult),
         f["t_ns"] = Vector{Float64}(t_ns)
         f["bin_lo_ns"] = bin_lo_ns
         f["bin_hi_ns"] = bin_hi_ns
-        _readable_channels!(f, result, problem)
+        _readable_channels!(f, result, problem; models=models)
         _readable_params!(f, result)
         _readable_fit!(f, result, gn_decrease)
         laplace === nothing || _readable_laplace!(f, result, laplace)
@@ -246,12 +247,13 @@ channel's `weight`. Like every function of this file it is not specialized on th
 problem's type (`@nospecialize`, Phase 4.M spec D6): `fit(deck)` calls it for every problem type it
 fits, and it is compiled once.
 """
-function _readable_channels!(f, @nospecialize(result::FitResult), @nospecialize(problem::AbstractFitProblem))
+function _readable_channels!(f, @nospecialize(result::FitResult), @nospecialize(problem::AbstractFitProblem);
+    models::Vector{Matrix{Float64}}=Matrix{Float64}[])
     for (c, summ) in enumerate(result.channels)
         prefix = "channels/$(summ.name)"
         ch = _channel_problem(problem, c)
         expt = result.experiments[c]
-        model = Matrix{Float64}(measure(expt))
+        model = isempty(models) ? Matrix{Float64}(measure(expt)) : models[c]
         D = ch.data.image
         sig = ch.sigma
         chi2_bins, npix = _readable_chi2_bins(model, D, sig, ch.pixel_index)

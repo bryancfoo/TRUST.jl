@@ -356,22 +356,30 @@ function apply!(dest, src, e::ImageBackground, op)
 end
 
 """
-    measure(expt::Experiment; scheduler::Symbol = :auto) -> Matrix
+    _measure_keep(expt, scheduler, keep_ideal, keep_smeared) -> (M, P, Q)
 
-The measured streak: `ideal_streak(expt)` walked through the detector effects (`_chain_order >
-1`) in canonical order via `apply!`, swapping between two buffers only where `SpectralIRF`/
-`TemporalIRF` need a separate destination (`_needs_destination`). Does not touch BLAS (spec
-D17's `pin_blas_threads` is the caller's job, from Step 2.3).
-
-Spec D16.
+The loop of `measure`, which hands back with the measured streak `M` copies of two streaks it passes through (Phase O,
+Step O.3): `P`, the ideal streak, when `keep_ideal`, and `Q = K_λ P K_tᵀ`, the streak just before the first effect of
+chain order above 3 (the end of the loop where there is none), when `keep_smeared`: the array `_apply_irfs_value` computes,
+by the same `apply!` calls in the same order. A copy not asked for is a `0 x 0` matrix of `M`'s own element type. `P` is
+copied before the loop, since the loop uses it as its work array. `M` is what `measure` has always returned.
 """
-function measure(expt::Experiment; scheduler::Symbol=:auto)
+function _measure_keep(expt::Experiment, scheduler::Symbol, keep_ideal::Bool, keep_smeared::Bool)
     P = ideal_streak(expt; scheduler=scheduler)
+    FT = eltype(P)
+    ideal = keep_ideal ? copy(P) : Matrix{FT}(undef, 0, 0)
+    smeared = Matrix{FT}(undef, 0, 0)
+    smeared_taken = !keep_smeared
     spare = similar(P)
     cur, buf = P, spare
     for i in eachindex(expt.effects)
         e = expt.effects[i]
-        _chain_order(e) == 1 && continue
+        co = _chain_order(e)
+        co == 1 && continue
+        if !smeared_taken && co > 3
+            smeared = copy(cur)
+            smeared_taken = true
+        end
         op = expt.operators[i]
         if _needs_destination(e)
             apply!(buf, cur, e, op)
@@ -380,5 +388,20 @@ function measure(expt::Experiment; scheduler::Symbol=:auto)
             apply!(cur, cur, e, op)
         end
     end
-    return cur
+    smeared_taken || (smeared = copy(cur))
+    return cur, ideal, smeared
+end
+
+"""
+    measure(expt::Experiment; scheduler::Symbol = :auto) -> Matrix
+
+The measured streak: `ideal_streak(expt)` walked through the detector effects (`_chain_order >
+1`) in canonical order via `apply!`, swapping between two buffers only where `SpectralIRF`/
+`TemporalIRF` need a separate destination (`_needs_destination`). Does not touch BLAS (spec
+D17's `pin_blas_threads` is the caller's job, from Step 2.3). It is `_measure_keep`'s loop keeping nothing.
+
+Spec D16.
+"""
+function measure(expt::Experiment; scheduler::Symbol=:auto)
+    return first(_measure_keep(expt, scheduler, false, false))
 end

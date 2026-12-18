@@ -833,3 +833,24 @@ end
         @test_throws "has layout_version \"trust-result-0\"; expected \"trust-result-3\"" read_result(path)
     end
 end
+
+# ------------------------------------------------------------------------------------------
+# RE18 (Phase O, Step O.3 part E): the model is evaluated once by `fit(deck)` and handed to the writers
+# ------------------------------------------------------------------------------------------
+
+@testset "RE18: _write_result writes the model it is given, and measure's where it is given none" begin
+    result = _RE_RESULT
+    expected = Matrix{Float64}(measure(result.experiments[1]))
+    mktempdir() do dir
+        given = joinpath(dir, "given.jld2")
+        none = joinpath(dir, "none.jld2")
+        TRUST._write_result(given, result; models=[expected .+ 1.0])
+        TRUST._write_result(none, result)
+        jldopen(given, "r") do f
+            @test f["channels/main/model"] == expected .+ 1.0
+        end
+        jldopen(none, "r") do f
+            @test f["channels/main/model"] == expected
+        end
+    end
+end

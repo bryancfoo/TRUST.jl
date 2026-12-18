@@ -139,8 +139,21 @@ every `jvp!`/`jtvp!` from Step 3.2b onward reuses it unchanged.
 Spec D16.
 """
 function residuals!(r::AbstractVector, problem::FitProblem, theta::AbstractVector)
+    _residuals_model!(r, problem, theta, false, false)
+    return r
+end
+
+"""
+    _residuals_model!(r, problem::FitProblem, theta, keep_ideal::Bool, keep_smeared::Bool) -> (P, Q)
+
+`residuals!`'s body (Phase O, Step O.3), which `residuals!` calls keeping nothing: the same `unflatten`, the same
+`measure` loop (`_measure_keep`) and the same fill of `r`, and the two streaks the Jacobian may read, copied as
+`_measure_keep` says (a `0 x 0` matrix for one not asked for).
+"""
+function _residuals_model!(r::AbstractVector, problem::FitProblem, theta::AbstractVector, keep_ideal::Bool,
+    keep_smeared::Bool)
     expt = unflatten(problem.experiment, problem.pspec, theta; channel=problem.channel)
-    M = measure(expt; scheduler=problem.scheduler)
+    M, P, Q = _measure_keep(expt, problem.scheduler, keep_ideal, keep_smeared)
     D = problem.data.image
     sig = problem.sigma
     idx = problem.pixel_index
@@ -148,7 +161,7 @@ function residuals!(r::AbstractVector, problem::FitProblem, theta::AbstractVecto
         i = idx[k]
         r[k] = (M[i] - D[i]) / sig[i]
     end
-    return r
+    return P, Q
 end
 
 """
@@ -177,6 +190,52 @@ function _full_residuals(problem::FitProblem, theta::AbstractVector)
     problem.regularizer === nothing && return r
     rr = _regularizer_residual_rows(problem.regularizer, problem.pspec, theta)
     return vcat(r, rr)
+end
+
+"""
+    _HeldModel
+
+The forward model of one channel at one `theta`, handed from the residuals to the Jacobian beside them (Phase O, Step O.3,
+D11): `given`, `theta` (a copy of the point it was evaluated at), `ideal` (`P`, the ideal streak) and `smeared`
+(`Q = K_λ P K_tᵀ`, the streak before the sensitivity). A matrix the Jacobian does not read (`_chain_reads`) is `zeros(0, 0)`.
+**A struct without type parameters, and the only form a model is handed over in** (never `nothing`, a tuple or a named
+tuple): a value of two forms compiles every function it passes through twice. `_NO_MODEL` is the one with `given = false`.
+The Jacobian compares `theta` with its own by `isequal` and throws where they differ, so a model of another point is an
+error and not a fit that still goes down, slowly and to a slightly wrong place.
+"""
+struct _HeldModel
+    given::Bool
+    theta::Vector{Float64}
+    ideal::Matrix{Float64}
+    smeared::Matrix{Float64}
+end
+
+"The `_HeldModel` that holds nothing: the Jacobian then evaluates what it reads itself."
+const _NO_MODEL = _HeldModel(false, Float64[], zeros(0, 0), zeros(0, 0))
+
+"""
+    _full_residuals_model(problem::FitProblem, theta) -> (r, held::_HeldModel)
+
+`r = _full_residuals(problem, theta)`, with the model it was computed from, for the Jacobian at the same `theta` (Phase O,
+Step O.3). `held` holds the matrices `_chain_reads(problem)` names and is `_NO_MODEL` where `theta` or the model is not
+`Float64`. `r` is bitwise `_full_residuals`'s: the two share `residuals!`'s body.
+"""
+function _full_residuals_model(problem::FitProblem, theta::AbstractVector)
+    eltype(theta) === Float64 || return _full_residuals(problem, theta), _NO_MODEL
+    reads_ideal, reads_smeared = _chain_reads(problem)
+    r = Vector{Float64}(undef, problem.npixels)
+    P, Q = _residuals_model!(r, problem, theta, reads_ideal, reads_smeared)
+    if problem.regularizer !== nothing
+        rr = _regularizer_residual_rows(problem.regularizer, problem.pspec, theta)
+        r = vcat(r, rr)
+    end
+    return r, _held_model(theta, P, Q)
+end
+
+# The model `_residuals_model!` returned, as a `_HeldModel`: a copy of theta, the two streaks; `_NO_MODEL` unless they are Float64.
+function _held_model(theta::AbstractVector, P::AbstractMatrix, Q::AbstractMatrix)
+    (P isa Matrix{Float64} && Q isa Matrix{Float64}) || return _NO_MODEL
+    return _HeldModel(true, copyto!(Vector{Float64}(undef, length(theta)), theta), P, Q)
 end
 
 # ------------------------------------------------------------------------------------------
@@ -353,6 +412,33 @@ function _full_residuals(jp::JointFitProblem, theta::AbstractVector)
     jp.regularizer === nothing && return r
     rr = _regularizer_residual_rows(jp.regularizer, jp.pspec, theta)
     return vcat(r, rr)
+end
+
+"""
+    _full_residuals_model(jp::JointFitProblem, theta) -> (r, helds::Vector{_HeldModel})
+
+`_full_residuals(jp, theta)` with one `_HeldModel` per channel (Phase O, Step O.3): a channel without pixels is skipped, as in
+`residuals!`, and gets `_NO_MODEL`, as every channel does where `theta` is not `Float64`. The model is the channel's own,
+before the `sqrt(w_c)` that scales its rows of `r`.
+"""
+function _full_residuals_model(jp::JointFitProblem, theta::AbstractVector)
+    helds = _HeldModel[_NO_MODEL for _ in jp.channels]
+    eltype(theta) === Float64 || return _full_residuals(jp, theta), helds
+    r = Vector{Float64}(undef, jp.npixels)
+    for (c, ch) in enumerate(jp.channels)
+        ch.npixels == 0 && continue
+        rc = view(r, jp.row_ranges[c])
+        reads_ideal, reads_smeared = _chain_reads(ch)
+        P, Q = _residuals_model!(rc, ch, theta, reads_ideal, reads_smeared)
+        w = jp.weights[c]
+        w == 1.0 || (rc .*= sqrt(w))
+        helds[c] = _held_model(theta, P, Q)
+    end
+    if jp.regularizer !== nothing
+        rr = _regularizer_residual_rows(jp.regularizer, jp.pspec, theta)
+        r = vcat(r, rr)
+    end
+    return r, helds
 end
 
 # --- show (spec D40: "every exported type", FitProblem is not in D40's own worked list) ---

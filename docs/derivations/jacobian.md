@@ -165,6 +165,15 @@ than one scalar `dc/dθ`; this is refused with a loud error rather than silently
 **A frozen variable has no column** (Phase 4.I spec D11): it has no θ entry, and through `c43e7d4`
 one bound to a chain-stage parameter made `_build_chain_globals` read `theta[0]`; it is skipped.
 
+**What the Jacobian reads of the forward model** (Phase O, Step O.3). Of the two streaks above it reads `P`, the ideal
+streak, only for a scalar fitted on a width of one of the two blurs (`SpectralIRF.sigma`, `TemporalIRF.sigma`), and `Q`
+only for a scalar fitted on `Sensitivity.scale` and for a per-bin `Sensitivity` scale (Section 4a); a background's column,
+a variable on a plasma leaf and one on an in-kernel effect read neither (`_chain_reads` states the rule, and
+`_chain_global_column` takes its size from the axes). A solver has just evaluated the model for the residuals at the same θ,
+so it hands the two streaks it kept (`_full_residuals_model`) to the Jacobian beside them (`_jacobian`), which first checks that
+they were evaluated at its own θ, bit for bit, and refuses them otherwise. The public `jacobian` hands nothing over and
+evaluates what it reads.
+
 ## 4a. The per-bin chain block (Phase 4.I, Step 4.I.2, spec D19)
 
 **The model.** A time-varying variable bound to `Sensitivity.scale` gives the channel one amplitude

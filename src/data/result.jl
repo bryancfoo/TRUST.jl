@@ -233,6 +233,28 @@ function write_result(path::AbstractString, result::FitResult;
     gn_decrease::Union{Nothing,Real}=nothing,
     stages::Union{Nothing,NamedTuple}=nothing,
     start::Union{Nothing,AbstractVector}=nothing)
+    return _write_result(path, result; problem=problem, deck=deck, source=source, scan=scan, laplace=laplace,
+        calibration_scan=calibration_scan, scatter=scatter, gn_decrease=gn_decrease, stages=stages, start=start)
+end
+
+"""
+    _write_result(path, result; problem, deck, source, scan, laplace, calibration_scan, scatter, gn_decrease, stages,
+                  start, models) -> path
+
+`write_result`'s body (Phase O, Step O.3, part E), with one more keyword: `models`, one `Matrix{Float64}` per entry of
+`result.experiments`, the model `measure` gives at each, which `fit(deck)` evaluates once and passes to both files it writes.
+Empty, the default, means `write_result`'s own: each channel's model is evaluated here, as it always was.
+"""
+function _write_result(path::AbstractString, result::FitResult;
+    problem::Union{Nothing,AbstractFitProblem}=nothing, deck::AbstractString="",
+    source="fit", scan::Union{Nothing,WeightScanResult}=nothing,
+    laplace::Union{Nothing,LaplaceResult}=nothing,
+    calibration_scan::Union{Nothing,CalibrationScanResult}=nothing,
+    scatter::Union{Nothing,ScatterResult}=nothing,
+    gn_decrease::Union{Nothing,Real}=nothing,
+    stages::Union{Nothing,NamedTuple}=nothing,
+    start::Union{Nothing,AbstractVector}=nothing,
+    models::Vector{Matrix{Float64}}=Matrix{Float64}[])
     pspec = result.pspec
     nt = nbins(pspec.trace)
     unit_keys = _variable_unit_keys(pspec.bindings)
@@ -338,7 +360,7 @@ function write_result(path::AbstractString, result::FitResult;
 
             expt = result.experiments[c]
             f["$prefix/lambda"] = Vector{Float64}(expt.lambda)
-            model = Matrix{Float64}(measure(expt))
+            model = isempty(models) ? Matrix{Float64}(measure(expt)) : models[c]
             f["$prefix/model"] = model
 
             for (k, e) in enumerate(expt.effects)

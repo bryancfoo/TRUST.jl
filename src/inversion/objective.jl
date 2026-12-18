@@ -45,15 +45,15 @@ and the model from `theta` a second time each -- this function is why a fit cost
 
 `𝒪` and `g` come out bitwise identical to `objective(problem, theta)` and `gradient!(g, problem,
 theta)` (OB3): the residual vector and the Jacobian are computed the same way from the same
-`theta`, just once instead of twice.
+`theta`, just once instead of twice. The forward model the residuals evaluate is handed to the Jacobian
+beside them (`_full_residuals_model`, Phase O, Step O.3), which would otherwise evaluate it again.
 
 Spec D26.
 """
 function _objective_and_gradient!(g::AbstractVector, problem::AbstractFitProblem, theta::AbstractVector)
-    r = _full_residuals(problem, theta)
-    Jac = jacobian(problem, theta)
-    jtvp!(g, problem, Jac, r)
-    g .*= 2
+    r, held = _full_residuals_model(problem, theta)
+    Jac = _jacobian(problem, theta, JACOBIAN_CHUNK, held)
+    _gradient!(g, problem, Jac, r)
     return sum(abs2, r)
 end
 

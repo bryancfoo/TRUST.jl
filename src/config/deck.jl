@@ -2945,8 +2945,10 @@ function fit(deck::Deck)
     dir = deck.sections["output"]["dir"]
     mkpath(dir)
     eff = effective_deck(deck, problem, optimizer)
-    write_result(joinpath(dir, "result.jld2"), result; problem=problem, deck=eff, source="fit",
-        gn_decrease=decrease, stages=staged, start=start)
+    # Phase O, Step O.3 part E: the model of each fitted experiment, evaluated once for both files
+    models = Matrix{Float64}[Matrix{Float64}(measure(expt)) for expt in result.experiments]
+    _write_result(joinpath(dir, "result.jld2"), result; problem=problem, deck=eff, source="fit",
+        gn_decrease=decrease, stages=staged, start=start, models=models)
     open(joinpath(dir, "effective_deck.toml"), "w") do io
         write(io, eff)
     end
@@ -2954,7 +2956,7 @@ function fit(deck::Deck)
     # switched off, an earlier run's companion is removed (Phase 4.L spec D9, OQ-62 item 8)
     if deck.sections["output"]["readable"]
         _write_readable(joinpath(dir, "readable.h5"), result, problem; deck=eff, source="fit",
-            gn_decrease=decrease)
+            gn_decrease=decrease, models=models)
     else
         rm(joinpath(dir, "readable.h5"); force=true)
     end

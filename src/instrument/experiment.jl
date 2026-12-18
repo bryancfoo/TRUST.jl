@@ -191,6 +191,23 @@ function Experiment(; trace::PlasmaTrace, probe::ProbeBeam, collection::Collecti
     prefactor::Symbol=:first_order, gain::Symbol=:none,
     integration::Union{Nothing,TimeBinIntegration}=nothing,
     volume_gradient::Union{Nothing,VolumeGradient}=nothing, kwargs...)
+    return _experiment(nothing; trace=trace, probe=probe, collection=collection, effects=effects,
+        prefactor=prefactor, gain=gain, integration=integration, volume_gradient=volume_gradient, kwargs...)
+end
+
+"""
+    _experiment(template; trace, probe, collection, effects, prefactor, gain, integration, volume_gradient, kwargs...)
+
+The body of the `Experiment` constructor (Phase O, Step O.3, part B), with one more argument, `template`: `nothing`, as the public
+constructor passes, or an `Experiment`, as `unflatten` passes its own. An effect keeps the template's operator where all of this
+holds: both experiments have the same number of effects; the effect is the same object (`===`) as the template's at that place;
+and the wavelength axis and the time axis are the same objects as the template's. Otherwise `_prepare` is called, as for
+every effect without a template. Under derivatives the trace is rebuilt, so the time axis is another object and everything is
+prepared. Nothing writes into an operator after it is made, which is why sharing one is safe.
+"""
+function _experiment(template::Union{Nothing,Experiment}; trace::PlasmaTrace, probe::ProbeBeam, collection::Collection,
+    effects, prefactor::Symbol, gain::Symbol, integration::Union{Nothing,TimeBinIntegration},
+    volume_gradient::Union{Nothing,VolumeGradient}, kwargs...)
     t_row = getfield(ACCEPTED_UNITS, :t)
     t_given = any(k -> haskey(kwargs, k), keys(t_row))
 
@@ -220,13 +237,22 @@ function Experiment(; trace::PlasmaTrace, probe::ProbeBeam, collection::Collecti
     _check_integration(integration, trace, sorted_effects)
     _check_volume_gradient(volume_gradient, trace)
 
-    operators = map(e -> _prepare(e, lambda, t), sorted_effects)
+    operators = _experiment_operators(sorted_effects, lambda, t, template)
 
     FT = eltype(trace)
     return Experiment{FT,typeof(trace),typeof(probe),typeof(collection),typeof(lambda),typeof(t),
         typeof(sorted_effects),typeof(operators),typeof(integration),typeof(volume_gradient)}(
         trace, probe, collection, lambda, t, sorted_effects, operators, prefactor, gain, integration,
         volume_gradient)
+end
+
+# The operators of `effects`: all prepared where there is no template (the public constructor); with one, the template's
+# operator for every effect that is its own at its place, on the same two axes (see `_experiment`).
+_experiment_operators(effects::Tuple, lambda, t, ::Nothing) = map(e -> _prepare(e, lambda, t), effects)
+function _experiment_operators(effects::Tuple, lambda, t, template::Experiment)
+    same = length(effects) == length(template.effects) && lambda === template.lambda && t === template.t
+    return ntuple(i -> same && effects[i] === template.effects[i] ? template.operators[i] :
+                       _prepare(effects[i], lambda, t), Val(length(effects)))
 end
 
 """

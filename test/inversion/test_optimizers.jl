@@ -851,3 +851,27 @@ end
     @test isapprox(r2.theta, r.theta; rtol=1e-6)
     @test r2.status in (:f_tolerance, :gradient_norm)
 end
+
+# ------------------------------------------------------------------------------------------
+# OP22 (Phase O, Step O.3 part C): L-BFGS's memory of its last evaluation holds to what it replaces
+# ------------------------------------------------------------------------------------------
+
+@testset "OP22: L-BFGS's records, with its memory of the last evaluation (P2)" begin
+    problem, start = _op_p2_problem()
+    g_trace = []
+    precond_trace = []
+    result = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        solve(problem, LBFGS(iterations=6, precond_refresh=2); start=start, g_trace=g_trace,
+            precond_trace=precond_trace)
+    end
+    @test length(result.trajectory) == 7
+    @test [t.iteration for t in precond_trace] == [0, 2, 4, 6]
+    g = zeros(problem.pspec.ntheta)
+    gradient!(g, problem, result.theta)
+    @test g_trace[end].gnorm_inf === maximum(abs, g)
+    @test result.trajectory[1].chi2 === chi2(problem, start)
+    @test result.trajectory[end].chi2 === chi2(problem, result.theta)
+    @test result.chi2 === chi2(problem, result.theta)
+    @test only(result.channels).chi2 === chi2(problem, result.theta)
+    @test result.objective === objective(problem, result.theta)
+end

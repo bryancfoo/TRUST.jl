@@ -504,19 +504,21 @@ function _rational_numer(e::RationalBackground{P0}, s::AbstractVector) where {P0
     return numer
 end
 
-_chain_global_column(::Sensitivity, b::Binding, lambda, P, Q, response, curve0) = curve0 .* Q
+# Phase O, Step O.3: the sizes come from the axes (`lambda`, and `nt` the number of time bins) and the number type from theta
+# (`FT`), so that a column that reads no streak is built with none held (`Q` is `0 x 0` then). Only `Sensitivity` reads `Q`.
+_chain_global_column(::Sensitivity, b::Binding, lambda, nt, ::Type{FT}, Q, curve0) where {FT} = curve0 .* Q
 
-function _chain_global_column(::ConstantBackground, b::Binding, lambda, P, Q, response, curve0)
-    return ones(eltype(Q), size(P, 1), size(P, 2))
+function _chain_global_column(::ConstantBackground, b::Binding, lambda, nt, ::Type{FT}, Q, curve0) where {FT}
+    return ones(FT, length(lambda), nt)
 end
 
-function _chain_global_column(::PolynomialBackground, b::Binding, lambda, P, Q, response, curve0)
+function _chain_global_column(::PolynomialBackground, b::Binding, lambda, nt, ::Type{FT}, Q, curve0) where {FT}
     s = _scaled_wavelength(lambda)
     colvec = s .^ (b.element - 1)
-    return repeat(colvec, outer=(1, size(P, 2)))
+    return repeat(colvec, outer=(1, nt))
 end
 
-function _chain_global_column(e::RationalBackground, b::Binding, lambda, P, Q, response, curve0)
+function _chain_global_column(e::RationalBackground, b::Binding, lambda, nt, ::Type{FT}, Q, curve0) where {FT}
     s = _scaled_wavelength(lambda)
     denom = _rational_denom(e, s)
     colvec = if b.field === :numerator
@@ -525,10 +527,10 @@ function _chain_global_column(e::RationalBackground, b::Binding, lambda, P, Q, r
         numer = _rational_numer(e, s)
         -(numer .* (s .^ b.element)) ./ (denom .^ 2)
     end
-    return repeat(colvec, outer=(1, size(P, 2)))
+    return repeat(colvec, outer=(1, nt))
 end
 
-_chain_global_column(e::ImageBackground, b::Binding, lambda, P, Q, response, curve0) = e.image
+_chain_global_column(e::ImageBackground, b::Binding, lambda, nt, ::Type{FT}, Q, curve0) where {FT} = e.image
 
 """
     _chain_global_spectral_sigma(e, lambda, P, Kt, response) -> Matrix
@@ -652,7 +654,7 @@ function _build_chain_globals(problem::FitProblem, expt::Experiment, theta::Abst
         elseif co == 3
             _chain_global_temporal_sigma(e, t, P, Klambda, response)
         else
-            _chain_global_column(e, b, lambda, P, Q, response, curve0)
+            _chain_global_column(e, b, lambda, length(t), FT, Q, curve0)
         end
         push!(chain_globals, FT.(col .* (chainfactor * b.factor)))
         push!(chain_global_idx, pspec.offsets[b.slot])
@@ -690,7 +692,7 @@ function _build_chain_blocks(problem::FitProblem, expt::Experiment, theta::Abstr
     end
     isempty(bs) && return Matrix{FT}[], Vector{Int}[]
 
-    nlambda, nt = size(Q)
+    nlambda, nt = length(expt.lambda), length(expt.t)   # Q may be held back (Phase O, Step O.3); the axes say the size
     chain_blocks = Vector{Matrix{FT}}(undef, nt)
     chain_block_idx = Vector{Vector{Int}}(undef, nt)
     for j in 1:nt
@@ -719,7 +721,9 @@ end
 own `apply!` methods so this is never a second, independently-written implementation of the
 convolution step (D19: "the code wins"). Value-only (`expt` is the plain, already-unflattened
 experiment); Sensitivity and the backgrounds are deliberately not applied here, since this is
-exactly the "pre-sensitivity" streak `Sensitivity.scale`'s own chain global needs.
+exactly the "pre-sensitivity" streak `Sensitivity.scale`'s own chain global needs. Used by a
+`_jacobian` that is handed no model; where the residuals' own `measure` loop has run
+at the same θ, `_measure_keep` keeps this same array (Phase O, Step O.3).
 """
 function _apply_irfs_value(P::AbstractMatrix, expt::Experiment)
     cur = copy(P)
@@ -731,6 +735,56 @@ function _apply_irfs_value(P::AbstractMatrix, expt::Experiment)
         cur, buf = buf, cur
     end
     return cur
+end
+
+"""
+    _chain_reads(problem::FitProblem) -> (reads_ideal::Bool, reads_smeared::Bool)
+
+Which of the forward model's two streaks `jacobian` reads for this channel (Phase O, Step O.3, part A), from the problem's
+bindings and the types of its effects, with the conditions `_build_chain_globals` and `_build_chain_blocks` apply: an `:effect`
+binding of this channel, whose slot is a variable's (not a dependent's), the variable fitted (`vary`).
+
+| a fitted variable of this channel | reads |
+|---|---|
+| a scalar on an effect of chain order 2 or 3 (the width of one of the two blurs) | `P`, the ideal streak |
+| a scalar on an effect of chain order 4 (the sensitivity) | `Q = K_λ P K_tᵀ`, the streak before the sensitivity |
+| a time-varying one on a per-bin target (`_per_bin_target`: the per-bin scale) | `Q` |
+| a scalar on an effect of chain order 5 (a background) | neither |
+| anything on a plasma leaf or an in-kernel effect | neither |
+
+`reads_ideal` is true for the first row and `reads_smeared` for the second and third. (`Q` is computed from `P`, so a `Jacobian`
+that must compute its own model evaluates `ideal_streak` where either is true.)
+"""
+function _chain_reads(problem::FitProblem)
+    pspec = problem.pspec
+    expt = problem.experiment
+    nvar = length(pspec.variables)
+    reads_ideal = false
+    reads_smeared = false
+    for b in pspec.bindings
+        (b.kind === :effect && b.channel == problem.channel && b.slot <= nvar) || continue
+        v = pspec.variables[b.slot]
+        v.vary || continue
+        e = expt.effects[b.effect]
+        if v.time_varying
+            _per_bin_target(e, b.field) && (reads_smeared = true)
+        else
+            co = _chain_order(e)
+            (co == 2 || co == 3) && (reads_ideal = true)
+            co == 4 && (reads_smeared = true)
+        end
+    end
+    return reads_ideal, reads_smeared
+end
+
+# The model a `jacobian` with none handed over evaluates for itself: only what `_chain_reads` names, by today's calls
+# (`ideal_streak`, then `_apply_irfs_value`); a streak not read is `0 x 0`. Nothing is evaluated where neither is read.
+function _computed_model(expt::Experiment, reads_ideal::Bool, reads_smeared::Bool)
+    FT = _streak_eltype(expt)
+    (reads_ideal || reads_smeared) || return Matrix{FT}(undef, 0, 0), Matrix{FT}(undef, 0, 0)
+    P = ideal_streak(expt)
+    Q = reads_smeared ? _apply_irfs_value(P, expt) : Matrix{FT}(undef, 0, 0)
+    return P, Q
 end
 
 # ------------------------------------------------------------------------------------------
@@ -749,10 +803,31 @@ chain globals' closed forms (D19). `J` itself is never formed; `jvp!`/`jtvp!` co
 JT12 can assert the assembled Jacobian agrees with itself across `C = 4, 8, 12` without
 redefining the `const` -- Level 3's addition, flagged under rule 11 zero in the chunk 6 report.
 
+**The forward model** (Phase O, Step O.3): the Jacobian reads it in two forms only, the ideal streak `P` and the streak
+before the sensitivity `Q`, and only for some fitted variables (`_chain_reads`); it evaluates what it reads itself, and
+nothing where neither is read. The solvers, which have just evaluated the model for the residuals at the same θ, call
+`_jacobian` with it (`_full_residuals_model`), and nobody else does.
+
 Spec D17, D18, D19.
 """
 function jacobian(problem::FitProblem, theta::AbstractVector{FT};
     chunk::Integer=JACOBIAN_CHUNK) where {FT<:Real}
+    return _jacobian(problem, theta, Int(chunk), _NO_MODEL)
+end
+
+"""
+    _jacobian(problem::FitProblem, theta, chunk::Int, held::_HeldModel) -> FitJacobian
+
+`jacobian`'s body (Phase O, Step O.3), which `jacobian` calls with `_NO_MODEL`. The Jacobian reads the forward model in two
+forms only, `P` and `Q` (`_chain_reads` says which, for which fitted variable). With a model given (`held.given`),
+**the first thing checked is `isequal(held.theta, theta)`**, and a model evaluated at another θ throws an `ArgumentError`:
+a Jacobian built from the model of another point gives no error and a fit that still goes down, only more slowly and to a
+slightly wrong place. With none given, only what `_chain_reads` names is evaluated, by today's calls, and where neither streak
+is read nothing is. The residuals of the same θ hand their model over (`_full_residuals_model`), so that it is evaluated once.
+"""
+function _jacobian(problem::FitProblem, theta::AbstractVector{FT}, chunk::Int, held::_HeldModel) where {FT<:Real}
+    held.given && !isequal(held.theta, theta) && throw(ArgumentError(
+        "jacobian: the forward model handed over was evaluated at another theta"))
     pspec = problem.pspec
     nvar = length(pspec.variables)
     nt = nbins(pspec.trace)
@@ -821,8 +896,7 @@ function jacobian(problem::FitProblem, theta::AbstractVector{FT};
     end
 
     response, curve0, Klambda, Kt = _jacobian_shared(expt, nlambda, FT)
-    P = ideal_streak(expt)
-    Q = _apply_irfs_value(P, expt)
+    P, Q = held.given ? (held.ideal, held.smeared) : _computed_model(expt, _chain_reads(problem)...)
     chain_globals, chain_global_idx = _build_chain_globals(problem, expt, theta, P, Q, response,
         curve0, Klambda, Kt)
     chain_blocks, chain_block_idx = _build_chain_blocks(problem, expt, theta, Q, curve0)
@@ -873,8 +947,19 @@ Spec D34.
 """
 function jacobian(jp::JointFitProblem, theta::AbstractVector{FT};
     chunk::Integer=JACOBIAN_CHUNK) where {FT<:Real}
+    return _jacobian(jp, theta, Int(chunk), _HeldModel[_NO_MODEL for _ in jp.channels])
+end
+
+"""
+    _jacobian(jp::JointFitProblem, theta, chunk::Int, helds::Vector{_HeldModel}) -> JointFitJacobian
+
+`jacobian(jp, theta)`'s body (Phase O, Step O.3): each channel's `_jacobian` with the model of its own (`_full_residuals_model`
+gives one per channel, `_NO_MODEL` for a channel without pixels, which computes its own).
+"""
+function _jacobian(jp::JointFitProblem, theta::AbstractVector{FT}, chunk::Int,
+    helds::Vector{_HeldModel}) where {FT<:Real}
     channel_jacs = ntuple(length(jp.channels)) do c
-        jacobian(jp.channels[c], theta; chunk=chunk)
+        _jacobian(jp.channels[c], theta, chunk, helds[c])
     end
     if jp.regularizer === nothing
         reg_rows, reg_cols, reg_coeffs = Int[], Int[], FT[]
@@ -1120,11 +1205,22 @@ theta)` (`residuals.jl`), the data residuals with the regularizer's rows appende
 it is `nothing`; `Jac`'s extended `jtvp!` (above) then contracts both halves in one call. Never
 forms `J` densely to do it (JT10).
 
-Spec D20, D25, D26.
+Spec D20, D25, D26. The forward model the residuals evaluate goes to the Jacobian beside them (Phase O, Step O.3).
 """
 function gradient!(g::AbstractVector, problem::AbstractFitProblem, theta::AbstractVector)
-    r = _full_residuals(problem, theta)
-    Jac = jacobian(problem, theta)
+    r, held = _full_residuals_model(problem, theta)
+    Jac = _jacobian(problem, theta, JACOBIAN_CHUNK, held)
+    return _gradient!(g, problem, Jac, r)
+end
+
+"""
+    _gradient!(g, problem, Jac, r) -> g
+
+`g = 2 Jᵀ r` for a Jacobian and residuals already evaluated (Phase O, Step O.3): `jtvp!(g, problem, Jac, r)`, then `g .*= 2`,
+the two lines `gradient!`, `_objective_and_gradient!`, `_eval_all!` and the checks after a fit each wrote out. Levenberg-Marquardt
+keeps its own `jtvp!`, since what it needs is half the gradient.
+"""
+function _gradient!(g::AbstractVector, problem::AbstractFitProblem, Jac, r::AbstractVector)
     jtvp!(g, problem, Jac, r)
     g .*= 2
     return g

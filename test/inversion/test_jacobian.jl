@@ -822,3 +822,132 @@ end
     end
     @info "JT19 worst relative error" worst worst_col idx_r idx_h
 end
+
+# ------------------------------------------------------------------------------------------
+# Phase O, Step O.3: the forward model handed from the residuals to the Jacobian (JT20 to JT23)
+# ------------------------------------------------------------------------------------------
+
+using TRUST: _full_residuals, _full_residuals_model, _jacobian, _chain_reads, _HeldModel, _NO_MODEL,
+    _chain_global_column, _gauss_newton_diagonal, _gauss_newton_floor, _cgls
+
+# Every field of two FitJacobians the same, bit for bit (isequal tells -0.0 from 0.0 and takes NaN for NaN).
+_jt_same_jacobian(a::FitJacobian, b::FitJacobian) =
+    all(f -> isequal(getfield(a, f), getfield(b, f)), fieldnames(typeof(a)))
+
+@testset "JT20: the model handed over (P2, P3)" begin
+    problem, theta0 = _jt_p3_problem()
+    nl, nt = length(problem.experiment.lambda), length(problem.experiment.t)
+    @test _chain_reads(problem) == (true, true)
+    for theta in (theta0, theta0 .+ 0.05 .* sin.(1:length(theta0)))
+        r, held = _full_residuals_model(problem, theta)
+        @test isequal(r, _full_residuals(problem, theta))
+        @test held.given
+        @test isequal(held.theta, theta) && held.theta !== theta
+        @test size(held.ideal) == (nl, nt)
+        @test size(held.smeared) == (nl, nt)
+        @test _jt_same_jacobian(_jacobian(problem, theta, JACOBIAN_CHUNK, held), jacobian(problem, theta))
+    end
+
+    # P2: every fitted variable is on a plasma leaf, so neither streak is read and neither is held
+    p2, theta2 = _jt_p2_problem()
+    @test _chain_reads(p2) == (false, false)
+    r2, held2 = _full_residuals_model(p2, theta2)
+    @test isequal(r2, _full_residuals(p2, theta2))
+    @test held2.given && size(held2.ideal) == (0, 0) && size(held2.smeared) == (0, 0)
+    @test _jt_same_jacobian(_jacobian(p2, theta2, JACOBIAN_CHUNK, held2), jacobian(p2, theta2))
+
+    # P3 with only T_e and numer0 fitted: neither is read, and numer0's column is P3's own at the same numer0
+    expt = _jt_p3_expt()
+    rational_idx = findfirst(e -> e isa RationalBackground, expt.effects)
+    pspec2 = ParameterSpec(expt;
+        variables=[FittedVariable("T_e"; bounds=(100.0, 800.0), init=400.0, time_varying=true),
+            FittedVariable("numer0"; bounds=(5.0, 50.0), init=20.0)],
+        bindings=["T_e" => "electrons.e.T_eV", "numer0" => (rational_idx, :numerator, 1)])
+    working = _jt_working(expt, pspec2)
+    th0 = flatten(pspec2)
+    prob_small = FitProblem(working, pspec2, _jt_data(working, pspec2, th0))
+    th_small = _jt_perturb(th0, 0.02)
+    k3 = findfirst(==(problem.pspec.offsets[6]), _jacobian(problem, theta0, JACOBIAN_CHUNK, _NO_MODEL).chain_global_idx)
+    th_small[pspec2.offsets[2]] = theta0[problem.pspec.offsets[6]]
+    @test _chain_reads(prob_small) == (false, false)
+    rs, helds = _full_residuals_model(prob_small, th_small)
+    @test helds.given && size(helds.ideal) == (0, 0) && size(helds.smeared) == (0, 0)
+    Js = _jacobian(prob_small, th_small, JACOBIAN_CHUNK, helds)
+    @test _jt_same_jacobian(Js, jacobian(prob_small, th_small))
+    J3 = jacobian(problem, theta0)
+    @test isequal(Js.chain_globals[1], J3.chain_globals[k3])
+
+    # dual numbers: no model is given
+    dual = [ForwardDiff.Dual{Nothing}(x, 1.0) for x in theta0]
+    _, held_dual = _full_residuals_model(problem, dual)
+    @test held_dual === _NO_MODEL
+
+    # each background's column, built with no streak held, has the streak's size
+    lambda = problem.experiment.lambda
+    Q0 = zeros(0, 0)
+    curve0 = ones(nl)
+    mk(field, element) = Binding("b", 1, :effect, TRUST._DUMMY_LEAF_PATH, 0, 1, field, element, 1.0, "")
+    colc = _chain_global_column(ConstantBackground(level=3.0), mk(:level, 1), lambda, nt, Float64, Q0, curve0)
+    @test colc == ones(nl, nt)
+    poly = PolynomialBackground(coefficients=(1.0, 2.0, 3.0))
+    s = (lambda .- (first(lambda) + last(lambda)) / 2) ./ ((last(lambda) - first(lambda)) / 2)
+    for k in 1:3
+        colp = _chain_global_column(poly, mk(:coefficients, k), lambda, nt, Float64, Q0, curve0)
+        @test size(colp) == (nl, nt)
+        @test colp == repeat(s .^ (k - 1), outer=(1, nt))
+    end
+    img = reshape(collect(1.0:(nl * nt)), nl, nt)
+    @test _chain_global_column(ImageBackground(image=img, scale=2.0), mk(:scale, 1), lambda, nt, Float64, Q0,
+        curve0) === img
+end
+
+@testset "JT21: a model of another theta is refused (P3)" begin
+    problem, theta = _jt_p3_problem()
+    _, held = _full_residuals_model(problem, theta)
+    other = copy(theta)
+    other[3] = nextfloat(other[3])
+    @test_throws ArgumentError _jacobian(problem, other, JACOBIAN_CHUNK, held)
+    @test_throws "the forward model handed over was evaluated at another theta" _jacobian(problem, other,
+        JACOBIAN_CHUNK, held)
+    @test _jacobian(problem, theta, JACOBIAN_CHUNK, held) isa FitJacobian
+end
+
+@testset "JT22: an effect no binding rebuilds keeps its operator (P3)" begin
+    problem, theta = _jt_p3_problem()
+    template = problem.experiment
+    expt = unflatten(template, problem.pspec, theta)
+    idx(T) = findfirst(e -> e isa T, template.effects)
+    ti = idx(TemporalIRF)
+    @test template.operators[ti] !== nothing
+    @test expt.operators[ti] === template.operators[ti]
+    for T in (SpectralIRF, Sensitivity, RationalBackground)
+        i = idx(T)
+        @test expt.operators[i] !== template.operators[i]
+        @test isequal(expt.operators[i], TRUST._prepare(expt.effects[i], expt.lambda, expt.t))
+    end
+    dual = [ForwardDiff.Dual{Nothing}(x, 1.0) for x in theta]
+    expt_d = unflatten(template, problem.pspec, dual)
+    for i in eachindex(template.effects)
+        template.operators[i] === nothing && continue
+        @test expt_d.operators[i] !== template.operators[i]
+    end
+end
+
+@testset "JT23: the second step of Levenberg-Marquardt (P3)" begin
+    problem, theta = _jt_p3_problem()
+    one_step = solve(problem, LevenbergMarquardt(iterations=1); start=theta)
+    y = copy(one_step.theta)
+    mu = Float64[]
+    second = solve(problem, LevenbergMarquardt(iterations=2); start=theta, mu_trace=mu)
+    @test length(second.trajectory) == 3          # both steps were accepted
+    opt = LevenbergMarquardt()
+    r = _full_residuals(problem, y)
+    J = jacobian(problem, y)
+    g = zeros(length(y))
+    jtvp!(g, problem, J, r)
+    dg = _gauss_newton_floor(_gauss_newton_diagonal(problem, J))
+    delta, _ = _cgls(problem, J, r, g, mu[2], opt.cgls_tol, opt.cgls_maxiter; precond=dg .+ mu[2])
+    @test maximum(abs, (y .+ delta) .- second.theta) <= 1e-6 * maximum(abs, delta)
+    @test second.chi2 === chi2(problem, second.theta)
+    @test only(second.channels).chi2 === chi2(problem, second.theta)
+end

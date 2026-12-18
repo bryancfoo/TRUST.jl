@@ -35,12 +35,13 @@ abstract type AbstractOptimizer end
 
 One `_full_residuals` and one `jacobian` evaluation at the same `theta` (D16, D17-D19): the
 shared pass `LevenbergMarquardt` and `NoisyGradientDescent` each build their own gradient
-(`jtvp!`) and their trajectory's `chi2`/`R` split from, without a second residual pass. Not part
-of D28/D29's own signatures; Level 3's helper, flagged under rule 11 zero.
+(`jtvp!`) and their trajectory's `chi2`/`R` split from, without a second residual pass. The forward
+model of the residuals is handed to the Jacobian (`_full_residuals_model`, Phase O, Step O.3), so that it
+is evaluated once. Not part of D28/D29's own signatures; Level 3's helper, flagged under rule 11 zero.
 """
 function _residuals_jacobian(problem::AbstractFitProblem, theta::AbstractVector)
-    r = _full_residuals(problem, theta)
-    Jac = jacobian(problem, theta)
+    r, held = _full_residuals_model(problem, theta)
+    Jac = _jacobian(problem, theta, JACOBIAN_CHUNK, held)
     return r, Jac
 end
 
@@ -70,7 +71,9 @@ end
     _chi2_and_R(problem, theta) -> (chi2, R)
 
 `(chi2(problem, theta), _R_value(problem, theta))`, for an optimizer (`LBFGS`) that does not
-already have `r_full` in hand at the iterate being recorded.
+already have `r_full` in hand at the iterate being recorded. (`LBFGS`'s callback has it when its
+memory of the last evaluation covers the iterate -- Phase O, Step O.3 -- and then takes the χ² from
+those residuals instead; it calls this where the memory does not.)
 """
 _chi2_and_R(problem::AbstractFitProblem, theta::AbstractVector) = (chi2(problem, theta), _R_value(problem, theta))
 
@@ -85,8 +88,7 @@ signature; Level 3's helper, flagged under rule 11 zero.
 """
 function _eval_all!(g::AbstractVector, problem::AbstractFitProblem, theta::AbstractVector)
     r, Jac = _residuals_jacobian(problem, theta)
-    jtvp!(g, problem, Jac, r)
-    g .*= 2
+    _gradient!(g, problem, Jac, r)
     return sum(abs2, r), _chi2_from_r(problem, r), _R_value(problem, theta)
 end
 
@@ -142,10 +144,19 @@ chi2(problem, theta)` is the weighted total for a `JointFitProblem` (Pitfall 26)
 unflatten(ch.experiment, pspec, theta; channel = ch.channel)` for every channel (`(problem,)` for
 a plain `FitProblem`), and one `ChannelSummary` per channel from `_channel_nparams` (D36) -- no
 Jacobian call.
+
+**`r`** (Phase O, Step O.3, part D), the residuals at `theta` with the regularizer's rows, which the solver
+already holds; empty, the default, means not given, and then everything is evaluated as before. Given,
+`chi2` is `sum(abs2, r[1:npixels])` and a channel's χ² is `sum(abs2, r[range])` over its `row_ranges`
+(all the data rows for a plain problem), for a channel whose weight is exactly `1.0` or that has no pixels:
+a channel with another weight has its rows scaled by `sqrt(w)` in `r` and is evaluated as before. **A copy,
+`r[a:b]`, never a view**, since the public `chi2` sums a vector and only a vector is sure to be summed in the
+same order. The calls of `unflatten` below stay, so the trace is at `theta` as before.
 """
 function _build_result(problem::AbstractFitProblem, theta::AbstractVector{Float64}, objective_value::Float64,
     trajectory::Vector{_TRAJECTORY_ROW}, converged::Bool, status::Symbol, iterations::Int,
-    f_calls::Int, g_calls::Int, elapsed::Float64, name::AbstractString; termination::Symbol=:none)
+    f_calls::Int, g_calls::Int, elapsed::Float64, name::AbstractString; termination::Symbol=:none,
+    r::Vector{Float64}=Float64[])
     pspec = problem.pspec
     nvar = length(pspec.variables)
     vtable = _value_table(pspec, theta)
@@ -173,7 +184,7 @@ function _build_result(problem::AbstractFitProblem, theta::AbstractVector{Float6
         Rval = sum(term_values)
         weight = reg.weight
     end
-    c2 = chi2(problem, theta)
+    c2 = isempty(r) ? chi2(problem, theta) : sum(abs2, r[1:problem.npixels])
 
     channels_tuple = problem isa JointFitProblem ? problem.channels : (problem,)
     weights_vec = problem isa JointFitProblem ? problem.weights : [1.0]
@@ -185,7 +196,9 @@ function _build_result(problem::AbstractFitProblem, theta::AbstractVector{Float6
 
     channel_summaries = ChannelSummary[]
     for (c, ch) in enumerate(channels_tuple)
-        chi2_c = chi2(ch, theta)
+        from_r = !isempty(r) && (weights_vec[c] == 1.0 || ch.npixels == 0)
+        chi2_c = from_r ? sum(abs2, r[problem isa JointFitProblem ? problem.row_ranges[c] : (1:ch.npixels)]) :
+                 chi2(ch, theta)
         p_c = _channel_nparams(pspec, ch.channel)
         n_c = ch.npixels
         reduced = n_c > p_c ? chi2_c / (n_c - p_c) : NaN
@@ -378,6 +391,23 @@ Base.@kwdef struct LBFGS <: AbstractOptimizer
 end
 
 """
+    _LBFGSMemory{JT}
+
+The last evaluation of objective and gradient `solve(problem, ::LBFGS)` made (Phase O, Step O.3, part C): a copy of the
+point `y`, the residuals `r` (with the regularizer's rows) and the Jacobian `jac` there. It is filled at the start point and
+by every `fg!` and `g!`, and **answers only where `isequal(y, its point)`** (D14): the first `fg!` of Optim (at the start
+point), the callback's χ², the preconditioner's first build and every refresh, the final gradient norm of the warning and the
+residuals handed to `_build_result`. Anywhere else the code does what it did without it. `f` alone leaves it untouched.
+"""
+mutable struct _LBFGSMemory{JT}
+    y::Vector{Float64}
+    r::Vector{Float64}
+    jac::JT
+end
+
+_covers(mem::_LBFGSMemory, y::AbstractVector) = isequal(mem.y, y)
+
+"""
     solve(problem::FitProblem, opt::LBFGS; start = flatten(problem.pspec),
           g_trace::Union{Nothing,Vector} = nothing, progress_io::IO = stdout) -> FitResult
 
@@ -389,7 +419,10 @@ recorded through `Optim.Options(callback = ...)`, one `(iteration, 𝒪, chi2, R
 iteration including iteration 0 (Level 2's recommendation, D27, so "iteration" means the same
 thing across all four optimizers) -- at the cost of one extra `chi2`/`R` evaluation per recorded
 iteration, since Optim's own trace and callback state expose only the combined `𝒪`, never the
-split.
+split. **That evaluation is skipped where the memory of the last evaluation covers the iterate**
+(`_LBFGSMemory`, Phase O, Step O.3, part C): `χ²` is then read off the residuals the solver holds, and the
+preconditioner's builds, the first `fg!`, the final gradient norm of the warning and the residuals given to `_build_result` are
+read from it too, wherever `isequal(y, its point)`; anywhere else the code does what it does without it.
 
 **The criterion (D30).** `f_abstol = opt.f_abstol_per_pixel * problem.npixels`, `g_abstol =
 opt.g_abstol_per_pixel * problem.npixels`, `successive_f_tol = opt.patience - 1` (D14's measured
@@ -457,12 +490,35 @@ function solve(problem::AbstractFitProblem, opt::LBFGS; start::AbstractVector=fl
     trajectory = _TRAJECTORY_ROW[]
     iter_counter = Ref(0)
 
+    f_abstol = opt.f_abstol_per_pixel * problem.npixels
+    g_abstol = opt.g_abstol_per_pixel * problem.npixels
+    opt.progress > 0 && _progress_header(progress_io, _optimizer_short_name(opt), problem,
+        opt.iterations, opt.progress, g_abstol)
+
+    # Phase O, Step O.3 part C: the last evaluation of objective and gradient, filled here at the start point (after the
+    # progress header, before the preconditioner's first build) and by every fg! and g!; it answers only where its point is
+    # the one asked about (D14), and the code does what it did without it anywhere else. `f` alone leaves it untouched.
+    r_start, jac_start = _residuals_jacobian(problem, y0)
+    mem = _LBFGSMemory(copy(y0), r_start, jac_start)
     f(y) = objective(problem, y)
-    g!(G, y) = (_objective_and_gradient!(G, problem, y); G)
-    fg!(G, y) = _objective_and_gradient!(G, problem, y)
+    fg!(G, y) = begin
+        if _covers(mem, y)
+            _gradient!(G, problem, mem.jac, mem.r)
+            return sum(abs2, mem.r)
+        end
+        r, Jac = _residuals_jacobian(problem, y)
+        copyto!(mem.y, y)
+        mem.r = r
+        mem.jac = Jac
+        _gradient!(G, problem, Jac, r)
+        return sum(abs2, r)
+    end
+    g!(G, y) = (fg!(G, y); G)
 
     function _lbfgs_callback(state)
-        chi2v, Rval = _chi2_and_R(problem, state.x)
+        chi2v, Rval = _covers(mem, state.x) ?
+                      (sum(abs2, mem.r[1:problem.npixels]), _R_value(problem, state.x)) :
+                      _chi2_and_R(problem, state.x)
         push!(trajectory, (iteration=Float64(iter_counter[]), objective=Float64(state.f_x),
             chi2=Float64(chi2v), R=Float64(Rval)))
         if g_trace !== nothing
@@ -478,11 +534,6 @@ function solve(problem::AbstractFitProblem, opt::LBFGS; start::AbstractVector=fl
         return false
     end
 
-    f_abstol = opt.f_abstol_per_pixel * problem.npixels
-    g_abstol = opt.g_abstol_per_pixel * problem.npixels
-    opt.progress > 0 && _progress_header(progress_io, _optimizer_short_name(opt), problem,
-        opt.iterations, opt.progress, g_abstol)
-
     od = Optim.OnceDifferentiable(f, g!, fg!, y0)
 
     # The preconditioner (D36, D37): P ~ nabla^2 E, Optim applies P^-1 grad E, so the quantity
@@ -493,7 +544,7 @@ function solve(problem::AbstractFitProblem, opt::LBFGS; start::AbstractVector=fl
     # is rebuilt only when that count is a multiple of `opt.precond_refresh`, otherwise `P` is
     # left untouched, matching "rebuild every precond_refresh accepted iterations" (D37).
     lbfgs_method = if opt.precondition
-        d0 = _gauss_newton_diagonal(problem, jacobian(problem, y0))
+        d0 = _gauss_newton_diagonal(problem, mem.jac)
         dg0 = _gauss_newton_floor(d0)
         if dg0 === nothing
             Optim.LBFGS(; m=opt.m)   # degenerate at the very first build: run unpreconditioned
@@ -507,7 +558,7 @@ function solve(problem::AbstractFitProblem, opt::LBFGS; start::AbstractVector=fl
             function _lbfgs_precondprep!(P, x)
                 refresh_count[] += 1
                 mod(refresh_count[], opt.precond_refresh) == 0 || return nothing
-                d = _gauss_newton_diagonal(problem, jacobian(problem, x))
+                d = _gauss_newton_diagonal(problem, _covers(mem, x) ? mem.jac : jacobian(problem, x))
                 dg = _gauss_newton_floor(d)
                 dg === nothing && return nothing   # degenerate refresh: keep the previous P
                 P.diag .= 1 ./ (2 .* dg)
@@ -552,16 +603,17 @@ function solve(problem::AbstractFitProblem, opt::LBFGS; start::AbstractVector=fl
     end
     converged = status === :saturated ? false : Optim.converged(res)
 
+    covers = _covers(mem, theta)
     if status === :iterations || status === :saturated
         gfinal = zeros(Float64, problem.pspec.ntheta)
-        _objective_and_gradient!(gfinal, problem, theta)
+        covers ? _gradient!(gfinal, problem, mem.jac, mem.r) : _objective_and_gradient!(gfinal, problem, theta)
         @warn "LBFGS did not converge to a trustworthy minimum" optimizer = "lbfgs" status problem.npixels iterations = Optim.iterations(res) gnorm_inf = maximum(abs, gfinal)
     end
 
     elapsed = time() - t0
     result = _build_result(problem, theta, Optim.minimum(res), trajectory, converged,
         status, Optim.iterations(res), Optim.f_calls(res), Optim.g_calls(res), elapsed, "lbfgs";
-        termination=termination)
+        termination=termination, r=covers ? mem.r : Float64[])
     opt.progress > 0 && _progress_final(progress_io, result)
     return result
 end
@@ -727,7 +779,9 @@ worst exactly where LM spends its rejected steps, at large `mu`). `dg =
 _gauss_newton_floor(_gauss_newton_diagonal(problem, Jac))`, the same floored Gauss-Newton diagonal
 `LBFGS`'s own preconditioner uses, recomputed from `Jac` whenever `Jac` itself is (re)assembled --
 once at the start and again on every **accepted** step, never on a rejected one, since `Jac` is
-not rebuilt then either. **The vector actually passed to `_cgls` is `dg .+ mu`, rebuilt every
+not rebuilt then either. (Phase O, Step O.3: the forward model of the trial point's residuals is handed to the Jacobian of
+an accepted step, which would otherwise evaluate it again, and the solver's own `r` goes to the result, whose χ² is
+read from it.) **The vector actually passed to `_cgls` is `dg .+ mu`, rebuilt every
 trial step** (accepted or rejected) since `mu` changes on both, and the `+ mu` is applied after
 `dg`'s own floor, never before it. A degenerate diagonal (`_gauss_newton_floor` returning
 `nothing`) runs that call's `_cgls` unpreconditioned, and so does `opt.precondition = false`. This
@@ -859,7 +913,7 @@ function solve(problem::AbstractFitProblem, opt::LevenbergMarquardt;
         cgls_iterations === nothing || push!(cgls_iterations, niter)
 
         y_new = y .+ delta
-        r_new = _full_residuals(problem, y_new)
+        r_new, held_new = _full_residuals_model(problem, y_new)   # Phase O, Step O.3: the model goes to the Jacobian of an accepted step
         f_calls_count += 1
         Fnew = 0.5 * sum(abs2, r_new)
         pred = 0.5 * dot(delta, mu .* delta .- gvec)
@@ -870,7 +924,7 @@ function solve(problem::AbstractFitProblem, opt::LevenbergMarquardt;
             y = y_new
             r = r_new
             F = Fnew
-            Jac = jacobian(problem, y)
+            Jac = _jacobian(problem, y, JACOBIAN_CHUNK, held_new)
             g_calls_count += 1
             jtvp!(gvec, problem, Jac, r)
             dg = opt.precondition ? _gauss_newton_floor(_gauss_newton_diagonal(problem, Jac)) : nothing
@@ -907,7 +961,7 @@ function solve(problem::AbstractFitProblem, opt::LevenbergMarquardt;
 
     elapsed = time() - t0
     result = _build_result(problem, y, 2 * F, trajectory, converged, status, iters_run,
-        f_calls_count, g_calls_count, elapsed, "levenberg_marquardt")
+        f_calls_count, g_calls_count, elapsed, "levenberg_marquardt"; r=r)
     opt.progress > 0 && _progress_final(progress_io, result)
     return result
 end

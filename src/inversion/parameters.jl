@@ -1081,6 +1081,11 @@ trace and a new `Experiment` (the one case that is not `===` its input regardles
 `unflatten` is not in the per-bin kernel and may allocate; `plasma(trace, j)` and `_bin_kernel!`
 afterwards still must not (TR14, XP13).
 
+**An effect no binding rebuilds keeps `expt`'s own prepared operator** (Phase O, Step O.3, part B): the
+result is built by `_experiment` with `expt` as its template, which prepares an effect's matrix again only
+where the effect is not `expt`'s own at that place or the axes are not `expt`'s (the trace of a dual `theta`
+is rebuilt, so every operator is prepared then).
+
 Spec D12.
 """
 function unflatten(expt::Experiment, pspec::ParameterSpec, theta::AbstractVector; channel::Int=1)
@@ -1150,7 +1155,7 @@ function unflatten(expt::Experiment, pspec::ParameterSpec, theta::AbstractVector
         isempty(bs) ? e : _rebuild_effect(e, bs, vals, per_bin)
     end
 
-    return Experiment(; trace=work_trace, probe=expt.probe, collection=expt.collection,
+    return _experiment(expt; trace=work_trace, probe=expt.probe, collection=expt.collection,
         lambda_m=expt.lambda, effects=new_effects, prefactor=expt.prefactor, gain=expt.gain,
         integration=expt.integration, volume_gradient=expt.volume_gradient)
 end

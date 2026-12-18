@@ -580,3 +580,34 @@ end
     bytes = @allocated _jb!()
     @test bytes == 0
 end
+
+# ------------------------------------------------------------------------------------------
+# MC13 (Phase O, Step O.3): the model handed from the residuals to the Jacobian, channel by channel
+# ------------------------------------------------------------------------------------------
+
+using TRUST: _full_residuals_model, _jacobian
+
+@testset "MC13: a joint problem hands each channel its own model; the result's chi2 is the public one" begin
+    reference, joint, pspec, theta = _mc_pair()
+    r, helds = _full_residuals_model(joint, theta)
+    @test isequal(r, _full_residuals(joint, theta))
+    @test length(helds) == 2
+    @test helds[1].given && !helds[2].given          # the masked channel has no residuals, so no model
+    Jh = _jacobian(joint, theta, JACOBIAN_CHUNK, helds)
+    Jp = jacobian(joint, theta)
+    for c in 1:2
+        @test all(f -> isequal(getfield(Jh.channels[c], f), getfield(Jp.channels[c], f)), fieldnames(typeof(Jp.channels[c])))
+    end
+    @test isequal(Jh.reg_rows, Jp.reg_rows) && isequal(Jh.reg_cols, Jp.reg_cols) && isequal(Jh.reg_coeffs, Jp.reg_coeffs)
+
+    working_a, working_b, pspec2, reg, data_a, data_b, theta0 = _mc_full_problem()
+    ch_a = FitProblem(working_a, pspec2, data_a; channel=1, name="a")
+    ch_b = FitProblem(working_b, pspec2, data_b; channel=2, name="b")
+    jp = JointFitProblem((ch_a, ch_b); weights=[1.0, 0.7], regularizer=reg)
+    result = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        solve(jp, LBFGS(iterations=2); start=_mc_perturb(theta0))
+    end
+    @test result.chi2 === chi2(jp, result.theta)
+    @test result.channels[1].chi2 === chi2(ch_a, result.theta)
+    @test result.channels[2].chi2 === chi2(ch_b, result.theta)
+end
