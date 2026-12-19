@@ -53,6 +53,7 @@ end
     @test !TRUST._precompile_example_wanted(Dict("TRUST_PRECOMPILE_WORKLOAD" => "0"))
     @test TRUST._precompile_example_wanted(Dict("TRUST_PRECOMPILE_WORKLOAD" => "1"))
     @test TRUST._precompile_example_wanted(Dict{String,String}())
+    @test TRUST._precompile_example_now() === false
 end
 
 pin_blas_threads(_PE_NBLAS)

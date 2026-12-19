@@ -375,8 +375,9 @@ problem, residuals, Jacobian, solver step and check took 122 s together before P
 package as it is, 2026-12-18, load about 19); the second call of each takes under 1.4 s now. The package saves part of its compiled
 code when it is installed or changed: while Julia writes the package's compiled file, TRUST runs one small synthetic fit
 (`src/precompile_example.jl`), so that the part of the compilation that does not depend on the deck is already done. Precompiling
-takes about 35 s longer (82 s against 48 s) and `using TRUST` about half a second longer to load. **To leave the example out**, set
-`TRUST_PRECOMPILE_WORKLOAD=0` while the package is precompiled. Julia does not track the variable: changing it alone changes
+takes about 56 s longer (88 s against 32 s, 2026-12-18, load about 22) and `using TRUST` about 0.7 s longer to load, and the
+compiled file is 57 MB against 14 MB. **To leave the example out**, set `TRUST_PRECOMPILE_WORKLOAD=0` while the package is
+precompiled; the compiled file is then what it would be without the example. Julia does not track the variable: changing it alone changes
 nothing until the package is precompiled again, which
 
 ```

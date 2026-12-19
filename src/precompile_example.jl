@@ -6,6 +6,7 @@
 # (`jl_generating_output`, at the end of this file) and never when the package is loaded; the environment variable
 # TRUST_PRECOMPILE_WORKLOAD=0, set while the package is precompiled, leaves it out. Julia does not track the variable:
 # changing it alone changes nothing until the package is precompiled again.
+# The test sits in a function (`_precompile_example_now`) because a top-level `ccall` is inferred whole, the branch not taken included.
 
 """
     _precompile_example(dir::AbstractString) -> FitResult
@@ -142,7 +143,17 @@ False where `TRUST_PRECOMPILE_WORKLOAD` is `"0"` in `env`, true otherwise.
 """
 _precompile_example_wanted(env=ENV) = get(env, "TRUST_PRECOMPILE_WORKLOAD", "1") != "0"
 
+"""
+    _precompile_example_now() -> Bool
+
+True while Julia writes the package's compiled file and the example is wanted (`_precompile_example_wanted()`). It is a
+function because Julia compiles a top-level statement that contains a `ccall`, rather than interpreting it, and infers it whole,
+the branch not taken included: tested at the top level, it would save the example's code even with
+`TRUST_PRECOMPILE_WORKLOAD=0`. In an ordinary session it is false.
+"""
+_precompile_example_now() = ccall(:jl_generating_output, Cint, ()) == 1 && _precompile_example_wanted()
+
 # Only while Julia writes the package's compiled file, never when the package is loaded.
-if ccall(:jl_generating_output, Cint, ()) == 1 && _precompile_example_wanted()
+if _precompile_example_now()
     _run_precompile_example()
 end
